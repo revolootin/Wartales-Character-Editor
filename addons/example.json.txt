@@ -1,0 +1,9 @@
+{
+  "name": "Example add-on (rename this file to example.json to load it)",
+  "version": "1.0",
+  "author": "",
+  "names": {"trait": {}},
+  "notes": {"skill": {}},
+  "hide": {"traits": [], "items": [], "skills": [], "statuses": [], "classes": []},
+  "item_classes": {}
+}

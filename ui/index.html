@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- only the editor's own files run: no script, frame or address from outside, even if a text ever carried one in.
+     'unsafe-eval' is pywebview's bridge (window.evaluate_js); connect-src is for dev_server.py -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<link rel="icon" href="icon.png">
+<title>Wartales Character Editor</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="loading" data-t="Reading the game data…">Reading the game data…</div>
+
+<header>
+  <img class="logo" src="icon.png" alt=""><span class="title">Wartales Character Editor<small>by Revolootin</small></span>
+  <select id="saveSel" data-t-title="Saves in the game's save folder"></select>
+  <button id="btnBrowse" data-t-title="Open a save from another folder" data-t="Open…">Open…</button>
+  <span id="fileInfo" class="dim"></span>
+  <span class="grow"></span>
+  <span id="changes" class="hidden"></span>
+  <button id="btnUnmod" disabled data-t-title="No mod was found in the game folder" data-t="Remove modded content">Remove modded content</button>
+  <button id="btnUndo" disabled data-t-title="Undo the last change" data-t="Undo">Undo</button>
+  <button id="btnDiscard" disabled data-t-title="Forget every change since the last save" data-t="Discard">Discard</button>
+  <button id="btnSave" class="primary" disabled data-t-title="Verify, back up and write the save" data-t="Save">Save</button>
+  <div id="langSel" class="langs" role="group" data-t-title="Language"></div>
+</header>
+<nav class="tabs">
+  <button data-page="troop" class="on" data-t="Companions">Companions</button>
+  <button data-page="inventory" data-t="Resources">Resources</button>
+  <button data-page="recruit" data-t="Recruit">Recruit</button>
+  <span id="notice" class="hidden"></span>
+  <span class="navacts">
+    <button id="btnBackups" class="small" disabled data-t-title="The copies made at every Save: delete them, and choose how long they are kept" data-t="Manage backups">Manage backups</button>
+    <button id="btnGame" class="small" data-t-title="Choose the folder where Wartales is installed" data-t="Game folder…">Game folder…</button>
+  </span>
+</nav>
+
+<main>
+  <!-- TROOP -->
+  <section class="page on" id="page-troop">
+    <div id="troopList"></div>
+    <div id="sheet">
+      <div class="empty" id="sheetEmpty" data-t="Open a save, then pick a unit on the left.">Open a save, then pick a unit on the left.</div>
+      <div id="sheetBody" class="hidden" style="display:flex;flex-direction:column;height:100%">
+        <div id="sheetHead">
+          <div class="shtop"><span id="shPortrait"></span><div><div class="row"><span class="big" id="shName"></span><span class="dim" id="shClass"></span></div><div class="hchips" id="shChips"></div></div></div>
+          <div class="subtabs">
+            <button data-sub="main" class="on" data-t="Main">Main</button>
+            <button data-sub="traits" data-t="Traits">Traits</button>
+            <button data-sub="class" data-t="Class and skills">Class and skills</button>
+            <button data-sub="horseman" id="subHorseman" class="hidden" data-t="Horseman">Horseman</button>
+            <button data-sub="werewolf" id="subWerewolf" class="hidden">Lycanthrope</button>
+          </div>
+        </div>
+        <div class="sub on" id="sub-main"></div>
+        <div class="sub" id="sub-traits"></div>
+        <div class="sub" id="sub-class"></div>
+        <div class="sub" id="sub-horseman"></div>
+        <div class="sub" id="sub-werewolf"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- INVENTORY -->
+  <section class="page" id="page-inventory">
+    <!-- proposal A (user 2026-12-20): one centred block of three columns. Left: Krowns, Influence and the banner;
+         middle: the party chest drawn as the game keeps it, with its own actions on top; right: the item card -->
+    <div id="invWrap">
+      <div id="invTroop">
+        <div class="ipanel" id="invMoney"></div>
+        <div class="ipanel" id="invBanner"></div>
+      </div>
+      <div id="invChest">
+        <div class="chesthead"><b data-t="Party chest">Party chest</b><span class="dim" id="invInfo"></span><span class="acts">
+          <button id="btnSeal" class="small" data-t="Create Seal">Create Seal</button><button id="btnPattern" class="small" data-t="Create Pattern">Create Pattern</button>
+          <button id="btnAddItems" class="primary small" data-t="+ Add items">+ Add items</button></span></div>
+        <div class="seg" id="invFilters"></div>
+        <div id="invScroll"><div class="grid" id="invGrid"></div></div>
+      </div>
+      <div class="ipanel" id="invRight"><div class="empty" data-t="Pick an item.">Pick an item.</div></div>
+    </div>
+  </section>
+
+  <!-- RECRUIT -->
+  <section class="page" id="page-recruit">
+    <!-- compact list grouped by origin, Recruit action on top, card beside (user 2026-12-20) -->
+    <div id="recWrap">
+    <div id="recLeft">
+      <div class="recbar">
+        <button id="btnRecruit" class="primary" disabled data-t="Recruit">Recruit</button>
+        <span id="recPicked" class="dim"></span><span class="grow"></span>
+        <span id="recCount" class="dim"></span>
+      </div>
+      <div class="filters" id="recSources"></div>
+      <div class="row" id="recOpts" style="margin-bottom:8px"></div>
+      <input id="recSearch" placeholder="Search name, class or place" data-t-ph="Search name, class or place" style="margin-bottom:8px">
+      <div id="recList"></div>
+      <div id="recWarn" class="warn"></div>
+    </div>
+    <div id="recRight" class="ipanel"><div class="empty" data-t="Pick a unit to see it.">Pick a unit to see it.</div></div>
+    </div>
+  </section>
+</main>
+
+<div id="modal" class="hidden"><div class="win">
+  <div class="wh"><b id="mTitle"></b><span class="grow"></span><button class="small" id="mClose" data-t-title="Close">✕</button></div>
+  <div class="wb" id="mBody"></div>
+  <div class="wf" id="mFoot"></div>
+</div></div>
+<div id="toast" class="hidden"></div>
+<script src="dev.js"></script>
+<script src="app.js"></script>
+<script defer src="vendor/three/three.min.js"></script>
+<script defer src="vendor/three/OrbitControls.js"></script>
+<script defer src="preview3d.js"></script>
+</body>
+</html>

@@ -1,0 +1,19 @@
+Copyright (c) 2026 Revolootin
+
+This work is licensed under the Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International License
+(CC BY-NC-SA 4.0).
+
+SPDX-License-Identifier: CC-BY-NC-SA-4.0
+Summary:    https://creativecommons.org/licenses/by-nc-sa/4.0/
+Full terms: https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode
+
+In short (the full terms are what counts), you may share and adapt this work, as long as you:
+- give credit to Revolootin, link to the licence and say whether you made changes;
+- do not use it for commercial purposes;
+- publish whatever you make from it under this same licence.
+
+The work is provided as it is, without warranties of any kind, as section 5 of the full terms explains.
+
+The files in ui/vendor/three are three.js, under their own licence (MIT), which is in that folder.
+
+Wartales and its content belong to Shiro Games. They are not part of this repository and not covered by this licence.
