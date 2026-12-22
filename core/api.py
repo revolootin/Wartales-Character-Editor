@@ -1,6 +1,6 @@
 """The editor's API for the interface (pywebview js_api). Every method returns plain JSON data.
 
-Edits are recorded as (operation, args). Undo replays the list without the last one on a fresh session from the
+Edits are recorded as (operation, args, text, what it changes: changes.slots). Undo replays the list without the last one on a fresh session from the
 loaded file, so every state the user sees is one the verifier accepted. Saving verifies the whole result against the
 file, makes a backup, writes, and reads it back.
 """
@@ -19,6 +19,7 @@ import addons
 import backups
 import banner
 import bench
+import changes
 import classrules
 import dismiss
 import edit
@@ -33,6 +34,7 @@ import recruit
 import save as savemod
 import skillsrc
 import unmod
+import wages
 
 ATTRS_UP = ['Strength', 'Dexterity', 'Constitution', 'Willpower', 'CritHitPercent', 'Movement']
 
@@ -55,7 +57,9 @@ OPS = {
     'add_status': lambda a, ss, gd, x: a._add_status(*x),
     'trait_level': lambda a, ss, gd, x: a._trait_level(*x),
     'remove_status': lambda a, ss, gd, x: ((x[1] in skillsrc.WEREWOLF_GENES and ops.refuse(
-        tr('the werewolf gene sets the werewolf form: change it in the werewolf tab'))), ops.remove_status(ss, *x)),
+        tr('the werewolf gene sets the werewolf form: change it in the werewolf tab'))),
+        (x[1] in traitrules.KEEP_STATUS and ops.refuse(tr('%s cannot be removed: the battle decides whether this unit lives or dies',
+                                                          gd.name('status', x[1])))), ops.remove_status(ss, *x)),
     'add_trait': lambda a, ss, gd, x: a._add_trait(*x),
     'remove_trait': lambda a, ss, gd, x: ops.remove_trait(ss, *x),
     'target_trait': lambda a, ss, gd, x: a._target_trait(*x),
@@ -160,6 +164,8 @@ class Api:
         self._sv = None
         self._ss = None
         self._done = []
+        self._orig = None
+        self._net = []
         self._icons = {}
         self._addons = []
 
@@ -316,9 +322,18 @@ class Api:
         for u in pl['allUnits'] or []:
             u = ss.obj(u)
             troop.append(self._card(u))
+        log = self._net = self._changes()
         return {'file': self._sv.path, 'troop_name': ss.g.root.get('troopName'), 'troop': troop,
                 'werewolf_name': gd.name('trait', 'Werewolf'),
-                'log': [d[2] for d in self._done], 'changed': bool(self._done), 'sig_ok': self._sv.sig_ok}
+                'log': log, 'changed': bool(log), 'steps': len(self._done), 'sig_ok': self._sv.sig_ok}
+
+    def _changes(self):
+        """What Save would really change (changes.summary): clicks that ended where they began are not listed."""
+        if not self._done:
+            return []
+        if self._orig is None or self._orig.save is not self._sv:
+            self._orig = edit.Session(self._sv)      # the save as opened, never edited
+        return changes.summary(self._done, self._orig, self._ss, self._data)
 
     def _kind_level(self, u):
         """(class, base class, level, xp): the base class is the one shown; the Horseman block has its own tab."""
@@ -812,7 +827,7 @@ class Api:
         level_names = [v for k, v in gd.ui_group('trait_levels')]
         status = [{'id': ss.obj(s)['kind'], 'name': gd.name('status', ss.obj(s)['kind']),
                    'desc': gd.describe('status', ss.obj(s)['kind'], {'stack': ss.obj(s).get('count') or 1}), 'icon': 'status:' + ss.obj(s)['kind'],
-                   'modded': ss.obj(s)['kind'] in gd.modded('status')}
+                   'modded': ss.obj(s)['kind'] in gd.modded('status'), 'kept': ss.obj(s)['kind'] in traitrules.KEEP_STATUS}
                   for s in (u.get('status') or [])
                   if ss.obj(s)['kind'] not in skillsrc.WEREWOLF_GENES]  # the werewolf gene: the Werewolf tab's form
         traits = []
@@ -870,6 +885,7 @@ class Api:
             'class_name': gd.name('unitClass', kind), 'class_modded': kind in gd.modded('unitClass'), 'level': level, 'xp': xp,
             'apt': u['aptitudePoints'], 'used_apt': u['usedAptitudePoints'], 'attrs': attrs,
             'base_salary': u.get('baseSalary'),
+            'wage': wages.daily(ss, gd, u, level, bool(self._horseman(u))) if u.get('baseSalary') is not None else None,
             'prisoner': ops.is_prisoner(u), 'trust': ops.prisoner_trust(u), 'trust_limits': ops.trust_limits(gd),
             'trust_label': gd.text('icon', ops.TRUST_COUNTER, 'text'), 'trust_desc': gd.text('icon', ops.TRUST_COUNTER, 'desc'),
             'freed_name': gd.name('trait', 'Freed'), 'chains_name': gd.name('item', 'Chains'),
@@ -1017,7 +1033,13 @@ class Api:
                     origin.setdefault(bs[0]['skill'], cid)
                     full.setdefault(bs[0]['skill'], 3)
         out = []
+        # the class's own innate skills (Bolt of the Crossbowman) are not part of the tree (user 2026-12-21): the
+        # game gives every baseSkill without minLevel by itself (st.unit.UnitClassData.iterSkills), they are never
+        # in learntSkills and getSkillTreePattern only takes rows with minLevel; Add skill does not offer them either
+        innate = set(self._innate(kind))
         for s, row in full.items():
+            if s in innate:
+                continue
             o = origin.get(s, kind)
             # a specialisation (props.flags bit 5, as in _tree); other base classes sharing the weapon are not tagged
             spec = o != kind and bool(((gd.classes.get(o) or {}).get('props') or {}).get('flags', 0) & 32)
@@ -1307,7 +1329,7 @@ class Api:
 
     def has_changes(self):
         """Edits not written yet (main.py asks before the window closes)."""
-        return self._ss is not None and bool(self._done)
+        return self._ss is not None and bool(self._net)   # as of the last edit: this call does not wait for the lock
 
     # ---------- edits
     def do(self, op, args):
@@ -1318,13 +1340,14 @@ class Api:
         n = len(self._ss.log)
         try:
             args = _whole(args)
+            keys = changes.slots(op, args, self._ss)
             OPS[op](self, self._ss, self._data, args)
             self._ss.body()  # light check at each edit: the graph is written again; the full check runs at Save
         except Exception as ex:
             self._replay(self._done)  # back to the last good state
             return self._err(ex)
         label = self._pretty('; '.join(self._ss.log[n:]) or op)
-        self._done.append((op, args, label))
+        self._done.append((op, args, label, keys))
         return self._ok(**self.state())
 
     def batch(self, steps):
@@ -1340,7 +1363,7 @@ class Api:
         except Exception as ex:
             self._replay(self._done)
             return self._err(ex)
-        self._done.append(('batch', steps, self._pretty('; '.join(self._ss.log[n:]))))
+        self._done.append(('batch', steps, self._pretty('; '.join(self._ss.log[n:])), None))
         return self._ok(**self.state())
 
     def _pretty(self, text):
@@ -1359,7 +1382,7 @@ class Api:
 
     def _replay(self, steps):
         self._ss = edit.Session(self._sv)
-        for op, args, label in steps:
+        for op, args, _, _ in steps:
             if op == 'batch':
                 for o, a in args:
                     OPS[o](self, self._ss, self._data, a)
@@ -1383,7 +1406,7 @@ class Api:
             return self._err(ex)
 
     def write(self):
-        if self._ss is None or not self._done:
+        if self._ss is None or not self._changes():
             return {'ok': False, 'error': tr('Nothing to save.')}
         if game_running():
             return {'ok': False, 'error': tr('Wartales is running. Close the game before saving (it would overwrite '

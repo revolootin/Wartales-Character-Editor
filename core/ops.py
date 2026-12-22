@@ -97,7 +97,7 @@ def set_base_salary(ss, uid, n):
     """st.Unit.baseSalary: rolled once at recruit, round(DailySalaryMin + rand*rand*(Max-Min)) = 14-19 in vanilla
     (st.Unit.setClassLevel). st.Unit.getSalary: ceil((baseSalary + Pickpocket + UnitSalaryNeg) x GlobalSalaryDifficulty),
     and only if that is above 0 it adds round(level^2 / SalaryCoefPerLevel) + rank bonus; then the % traits.
-    So 0 makes the unit cost nothing."""
+    So 0 makes the unit cost nothing, unless Pickpocket or the campaign's starting flaw adds to it (wages.daily)."""
     if not 0 <= n <= 999:
         raise Refuse(tr('base salary must be 0-999'))
     u = unit(ss, uid)

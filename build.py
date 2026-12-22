@@ -18,7 +18,7 @@ def main():
            '--hidden-import', 'webview.platforms.edgechromium', '--hidden-import', 'webview.platforms.winforms',
            '--hidden-import', 'clr',
            os.path.join(HERE, 'main.py')]
-    for m in ('api', 'addons', 'edit', 'gamedata', 'hxs', 'invops', 'ops', 'recruit', 'save', 'traitrules', 'classrules', 'wtsave', 'hmd', 'preview', 'skillsrc', 'i18n', 'banner', 'itemstats', 'itemsrc', 'mapitems', 'pakfile', 'unmod', 'bench', 'dismiss', 'backups', 'oneapp'):
+    for m in ('api', 'addons', 'edit', 'gamedata', 'hxs', 'invops', 'ops', 'recruit', 'save', 'traitrules', 'classrules', 'wtsave', 'hmd', 'preview', 'skillsrc', 'i18n', 'banner', 'itemstats', 'itemsrc', 'mapitems', 'pakfile', 'unmod', 'bench', 'changes', 'wages', 'dismiss', 'backups', 'oneapp'):
         cmd[-1:-1] = ['--hidden-import', m]
     subprocess.check_call(cmd, cwd=HERE)
     os.makedirs(os.path.join(DIST, 'addons'), exist_ok=True)

@@ -196,6 +196,9 @@ STATUS_OUT = {
     'WerewolfTransformed', 'WerewolfGeneGamma', 'WerewolfGeneBeta',  # the Werewolf tab and the game handle these
     'Plagued_Madness',           # the game sets it with a second class (st.Unit.madness), from Infection - Starving
 }
+# Kept (user 2026-12-21): a unit at 0 Health stays on the field only with Dying (or WillpowerDying), and taking
+# either away saves it from death, which on Extreme cannot be undone. The editor never removes them.
+KEEP_STATUS = {'Dying', 'WillpowerDying'}
 PRISONER_STATUS = {'PrisonerWatched', 'CaptureWanted', 'E3Wanted', 'Whipped', 'Whiplash'}
 ANIMAL_STATUS = {'Fierce', 'Juvenile', 'BeastInfluence'}   # their texts and the game's use are for animals
 HUMAN_STATUS = {'HairGrowing', 'Plagued', 'Plagued_Starved', 'Plagued_Injured', 'WerewolfInfected', 'NoHorses',

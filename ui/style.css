@@ -74,6 +74,7 @@ main { height: calc(100% - 96px); overflow: hidden; }
 .maingrid .krow { display: flex; align-items: center; gap: 10px; margin: 6px 0; }
 .maingrid .krow > span:first-child { min-width: 0; flex: 1; }
 .maingrid .krow .dim { white-space: nowrap; }
+.maingrid .krow.lvrow > .dim { min-width: 72px; }   /* Level and Attribute points: their steppers line up (user 2026-12-21) */
 .maingrid table.attrs { width: 100%; }
 .maingrid table.attrs td { padding: 4px 8px 4px 0; }
 .maingrid .krow { flex-wrap: nowrap; }

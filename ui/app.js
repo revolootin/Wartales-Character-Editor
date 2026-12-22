@@ -222,7 +222,7 @@ function setState(st) {
   $('#changes').textContent = n === 1 ? T('1 change') : T('%s changes', n);
   $('#changes').title = st.log.join('\n');
   drawUnmod();
-  $('#btnUndo').disabled = $('#btnDiscard').disabled = !n;
+  $('#btnUndo').disabled = $('#btnDiscard').disabled = !st.steps; // clicks that cancel out can still be undone
   drawSave();
   $('#fileInfo').textContent = (st.troop_name ? st.troop_name + ' · ' : '') + T('%s units', st.troop.length) + (st.sig_ok ? '' : ' · ' + T('signature differs'));
   drawTroop();
@@ -587,6 +587,7 @@ function appearanceWire(u) {
   const a = u.appearance;
   if (!a) return;
   // the editor opens in the wide panel under the three columns: bring it into view
+  if ($('#btnApClose')) $('#btnApClose').onclick = async () => { S.apOpen = null; await drawMain(); $('#btnApEdit').scrollIntoView({behavior: 'smooth', block: 'center'}); };
   $('#btnApEdit').onclick = async () => { S.apOpen = S.apOpen === u.uid ? null : u.uid; await drawMain(); if (S.apOpen) $('#apPanel').scrollIntoView({behavior: 'smooth', block: 'start'}); };
   if (S.apOpen !== u.uid) return;
   if (a.kind === 'horse' || a.kind === 'pony') {
@@ -629,10 +630,13 @@ async function drawMain() {
   const col1 = `<div class="ipanel"><h2>${T('Identity')}</h2><div class="row"><input id="inName" value="${esc(u.name)}" maxlength="40"><button id="btnRename">${T('Rename')}</button></div>
   ${u.prisoner && !u.title ? '' : `<div class="row" style="margin-top:8px">${T('Title')} <span id="titleName" class="${u.title ? 'gold' : 'dim'}">${u.title ? esc(u.title_name || u.title) + moddedMark(u.title_modded, 'title') : T('none')}</span>
     ${u.title ? `<button id="btnTitleOff" class="small">${T('Remove title')}</button>` : `<button id="btnTitle" class="small">${T('Add title')}</button>`}</div>`}</div>
-  <div class="ipanel"><h2>${T('Level')}</h2><div class="krow"><span>${T('Level')}</span>${stepper(u.level, 'level')}<span class="dim">${T('XP %s', u.xp ?? 0)}</span></div>
-    <div class="krow"><span>${T('Attribute points')}</span>${stepper(u.apt, 'apt')}<span class="dim">${T('%s spent', u.used_apt)}</span></div></div>
+  <div class="ipanel"><h2>${T('Level')}</h2><div class="krow lvrow"><span>${T('Level')}</span>${stepper(u.level, 'level')}<span class="dim">${T('XP %s', u.xp ?? 0)}</span></div>
+    <div class="krow lvrow"><span>${T('Attribute points')}</span>${stepper(u.apt, 'apt')}<span class="dim">${T('%s spent', u.used_apt)}</span></div></div>
   ${u.prisoner ? `<div class="ipanel">${trustHtml(u)}</div>` : !u.animal && u.base_salary != null ? `<div class="ipanel"><h2>${T('Wages')}</h2><div class="krow"><span>${T('Base salary')}</span><input id="inSalary" type="number" min="0" max="999" value="${u.base_salary}" style="width:80px"><button id="btnSalary">${T('Set')}</button></div>
-  <p class="dim mnote">${T('Rolled once on recruitment (14–19). The daily wage is this × the difficulty factor, plus level² ÷ a difficulty divisor, plus rank and trait percentages. At 0 the unit costs nothing.')}</p></div>` : ''}`;
+  <div class="krow"><span>${T('Daily wage')}</span><b id="dailyWage" class="gold">${u.wage.daily}</b></div>
+  ${u.wage.extras.map(x => `<p class="dim mnote">${x.start ? T('This campaign began with “%s”: it adds %s to the base salary of every companion.', esc(x.name), x.n) : T('%s adds %s to the base salary.', esc(x.name), x.n)}</p>`).join('')}
+  ${u.wage.extras.length ? `<p class="dim mnote">${T('So this unit is paid even with a base salary of 0.')}</p>` : ''}
+  <p class="dim mnote">${T('Base salary: rolled once on recruitment (14–19). The daily wage is this × the difficulty factor, plus level² ÷ a difficulty divisor and the rank, then the trait percentages. Banner Resolutions are not counted.')} ${u.wage.extras.length ? '' : T('With a base salary of 0 the unit costs nothing.')}</p></div>` : ''}`;
   const col2 = `<div class="ipanel"><h2>${T('Attributes')}</h2><table class="attrs"><tr class="dim"><td></td><td>${T('Class base')}</td><td>${T('Added')}</td><td class="tot">${T('Total')}</td></tr>
   ${u.attrs.map(a => `<tr><td>${esc(a.name)}</td><td class="dim">${a.base ?? '—'}</td><td>${stepper(a.added, 'attr:' + a.id, (a.added > 0 ? '+' : '') + a.added)}</td><td class="tot">${a.base == null ? '—' : a.base + a.added}</td></tr>`).join('')}</table>
   <p class="dim mnote">${T('Added = what level-ups put on top of the class base (the game adds 2 per point spent).')}</p></div>
@@ -641,7 +645,7 @@ async function drawMain() {
       ${u.profession ? stepper(u.profession_level, 'prof', lvName(u.profession_level)) : ''}</div></div>`}`;
   const apOpen = u.appearance && S.apOpen === u.uid;
   const col3 = `${u.appearance ? `<div class="ipanel"><h2>${T('Appearance')}</h2><div class="row">${headPortraitHtml(u, 'apthumb')}<button id="btnApEdit" class="${apOpen ? 'on' : ''}">${apOpen ? T('Hide appearance') : T('Edit appearance')}</button></div></div>` : ''}
-  <div class="ipanel"><h2>${T('Status')}</h2><div class="chips">${u.status.map(s => `<span class="chip" data-status="${esc(s.id)}" title="${esc(s.desc)}">${ico(s.icon)}${esc(s.name)}${moddedMark(s.modded, 'status')}<span class="x" data-rmstatus="${esc(s.id)}">×</span></span>`).join('')}
+  <div class="ipanel"><h2>${T('Status')}</h2><div class="chips">${u.status.map(s => `<span class="chip" data-status="${esc(s.id)}" title="${esc(s.desc)}">${ico(s.icon)}${esc(s.name)}${moddedMark(s.modded, 'status')}${s.kept ? '' : `<span class="x" data-rmstatus="${esc(s.id)}">×</span>`}</span>`).join('')}
     <button class="small" id="btnAddStatus">${T('+ Add status')}</button></div></div>
   <div class="ipanel"><h2>${T('Relationships')}</h2><button id="btnRel" class="${S.relOpen ? 'on' : ''}">${S.relOpen ? T('Hide relationships') : T('Relationship')}</button></div>
   ${u.out ? `<div class="ipanel"><h2>${T('Battles')}</h2><div class="row"><button id="btnOut" ${u.out.why ? 'disabled' : ''}>${u.out.on ? T('Let this unit fight again') : T('Keep out of battles')}</button>
@@ -650,7 +654,7 @@ async function drawMain() {
   <div class="dismiss"><button id="btnDismiss" class="danger" ${u.no_dismiss ? 'disabled' : ''}>${T('Dismiss from the troop…')}</button>
     ${u.no_dismiss ? `<span class="dim">${esc(u.no_dismiss[0].toUpperCase() + u.no_dismiss.slice(1))}.</span>` : ''}</div>`;
   const h = `<div class="maingrid"><div class="mcol">${col1}</div><div class="mcol">${col2}</div><div class="mcol">${col3}</div>
-    ${apOpen ? `<div class="ipanel mwide" id="apPanel">${appearanceHtml(u)}</div>` : ''}
+    ${apOpen ? `<div class="ipanel mwide" id="apPanel">${appearanceHtml(u)}<div class="row" style="margin-top:12px"><button id="btnApClose">${T('Hide appearance')}</button></div></div>` : ''}
     <div id="relPanel" class="mwide ${S.relOpen ? '' : 'hidden'}"></div></div>`;
   $('#sub-main').innerHTML = h;
   fillIcons($('#sub-main'));
