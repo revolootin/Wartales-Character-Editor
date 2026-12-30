@@ -10,11 +10,11 @@ This editor opens your save, lets you put matters right, and closes the door qui
 
 ## What's new in 1.2
 
-- **New companions and animals:** made by the rules of the game, with the class and looks you choose.
-- **Ranks and the Horseman class:** promote, demote, or simply provide a horse.
-- **Equipment:** see what every unit wears.
+- **More options to edit companions, Ponies and Horses:** choose the class, name, level and looks of a unit you generate, or the coat of a Pony or a Horse; tattoos and war paint too.
+- **Ranks and the Horseman class:** edit the rank of a unit, and add or remove the Horseman class.
+- **Equipment:** see what each unit wears, and send a piece to the party chest.
 - **Oils, armour layers and Seals:** add them to the pieces in the party chest.
-- **Wanted and Happiness:** forgiven, and cheered up.
+- **Happiness and Wanted:** edit the first, clear the second.
 - **Support info:** one click gathers what I need to help you.
 
 The full list is in the [release notes](../../releases).
