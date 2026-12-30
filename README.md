@@ -2,6 +2,9 @@
 
 *Your troop, tailored.*
 
+All my mods and tools are free, and always will be. If you fancy buying me a coffee, you are most welcome at
+[my Ko-fi page](https://ko-fi.com/revolootin).
+
 ![The editor](docs/images/companions.png)
 
 A friendly save editor for [Wartales](https://store.steampowered.com/app/1527950/Wartales/), by Revolootin. Perhaps your
