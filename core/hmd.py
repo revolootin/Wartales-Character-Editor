@@ -100,7 +100,9 @@ def _skin(i, version):
         pid = i.u16()
         scale = bool(pid & 0x8000)
         j = {'name': jn, 'parent': (pid & 0x7FFF) - 1, 'position': _position(i, scale)}
-        if i.u16() - 1 >= 0:
+        bind = i.u16() - 1   # the number the vertices use for this joint
+        if bind >= 0:
+            j['bind'] = bind
             j['transpos'] = _position(i, scale)
         joints.append(j)
     for _ in range(i.byte()):
@@ -177,6 +179,22 @@ def _values(b, base, inp):
     if prec == U8:
         return tuple(v / 255 for v in raw)
     return tuple(-(0x7F - (v & 0x7F)) / 128 if v & 0x80 else (v & 0x7F) / 128 for v in raw)  # S8
+
+
+def skin_weights(b, h, g):
+    """Per vertex, [(joint 'bind' number, weight), ...] of a skinned geometry."""
+    geo = h['geometries'][g]
+    base = h['data_pos'] + geo['vpos']
+    inp = {x['name']: x for x in geo['format']}
+    if 'weights' not in inp or 'indexes' not in inp:
+        return []
+    out = []
+    for v in range(geo['vcount']):
+        at = base + v * geo['stride']
+        w = _values(b, at + inp['weights']['offset'], inp['weights'])
+        joints = b[at + inp['indexes']['offset']:at + inp['indexes']['offset'] + len(w)]
+        out.append([(j, x) for j, x in zip(joints, w) if x > 0])
+    return out
 
 
 def geometry(b, h, g, wanted=('position', 'normal', 'uv')):

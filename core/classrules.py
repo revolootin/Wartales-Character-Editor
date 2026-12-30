@@ -86,6 +86,41 @@ def leader_classes(gd):
     return out
 
 
+# the group whose prisoner tree a faction class gets by default: the faction itself before the smaller groups that
+# field the same soldiers (all groups of one unit pattern share one tree)
+HOME = ('Bandits', 'Deserters', 'TheGuard', 'Legion', 'Companions', 'InquisitionArmy', 'TrackersGuild', 'AlazarSoldiers',
+        'PurifiersGuild', 'GuardBelerion', 'Pirates', 'Skelmars', 'AlazarRoyalKnights', 'AldHertoggGuard')
+# in no unit pattern of their own faction (leaders, and the Trapper, listed only with the Jugglers)
+HOME_OF = {'Ringleader': 'Bandits', 'Corporal': 'Deserters', 'Captain': 'TheGuard', 'Commander': 'Legion',
+           'Stipendiary': 'Companions', 'Paladin': 'InquisitionArmy', 'Trapper': 'TrackersGuild', 'Admiral': 'GuardBelerion',
+           'Privateer': 'Pirates', 'Hersir': 'Skelmars', 'A2Mace2H': 'AlazarRoyalKnights'}
+
+
+# The game calls three groups "The Guard", each with a tree of its own: these two are told apart by their region
+GUARD_REGION = {'GuardHarag': 'Harag_1', 'GuardHaragBis': 'Harag_1', 'GuardBelerion': 'Belerion_1', 'GuardBelerionBis': 'Belerion_1'}
+
+
+def tree_name(gd, group):
+    region = GUARD_REGION.get(group) and gd.text('region', GUARD_REGION[group])
+    return gd.name('groupType', group) + (' (%s)' % region if region else '')
+
+
+def home_tree(gd, kind):
+    """Group type of the prisoner tree that goes with a faction class, or None."""
+    if kind in HOME_OF:
+        return HOME_OF[kind] if HOME_OF[kind] in gd.group_types else None
+    names = faction_classes(gd).get(kind)
+    if not names:
+        return None
+    fields = lambda g: any(t.get('unitClass') == kind for t in (gd.patterns.get(
+        ((gd.group_types[g].get('props') or {}).get('pattern'))) or {}).get('types') or [])
+    # a mod's own faction: any group that fields the class. A group without skills of its own (Snow Creepers) has no
+    # tree the editor offers
+    return next((g for g in HOME + tuple(gd.group_types) if g in gd.group_types and gd.text('groupType', g) and fields(g)
+                 and (gd.patterns.get((gd.group_types[g].get('props') or {}).get('pattern')) or {}).get('passiveSkills')
+                 and (gd.group_types[g].get('props') or {}).get('pattern') not in SKIP_PATTERNS), None)
+
+
 def class_choices(gd):
     """Rows for Change class: (id, group, factions). group: base / faction / animal."""
     fac = faction_classes(gd)

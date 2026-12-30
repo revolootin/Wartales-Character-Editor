@@ -33,6 +33,7 @@
   <span class="navacts">
     <button id="btnBackups" class="small" disabled data-t-title="The copies made at every Save: delete them, and choose how long they are kept" data-t="Manage backups">Manage backups</button>
     <button id="btnGame" class="small" data-t-title="Choose the folder where Wartales is installed" data-t="Game folder…">Game folder…</button>
+    <button id="btnSupport" class="small" data-t-title="What to include when you report a problem: versions, game files and the last error" data-t="Support info">Support info</button>
   </span>
 </nav>
 
@@ -49,6 +50,7 @@
             <button data-sub="main" class="on" data-t="Main">Main</button>
             <button data-sub="traits" data-t="Traits">Traits</button>
             <button data-sub="class" data-t="Class and skills">Class and skills</button>
+            <button data-sub="gear" data-t="Equipment">Equipment</button>
             <button data-sub="horseman" id="subHorseman" class="hidden" data-t="Horseman">Horseman</button>
             <button data-sub="werewolf" id="subWerewolf" class="hidden">Lycanthrope</button>
           </div>
@@ -56,6 +58,7 @@
         <div class="sub on" id="sub-main"></div>
         <div class="sub" id="sub-traits"></div>
         <div class="sub" id="sub-class"></div>
+        <div class="sub" id="sub-gear"></div>
         <div class="sub" id="sub-horseman"></div>
         <div class="sub" id="sub-werewolf"></div>
       </div>
@@ -69,11 +72,12 @@
     <div id="invWrap">
       <div id="invTroop">
         <div class="ipanel" id="invMoney"></div>
+        <div class="ipanel" id="invWanted"></div>
         <div class="ipanel" id="invBanner"></div>
       </div>
       <div id="invChest">
         <div class="chesthead"><b data-t="Party chest">Party chest</b><span class="dim" id="invInfo"></span><span class="acts">
-          <button id="btnSeal" class="small" data-t="Create Seal">Create Seal</button><button id="btnPattern" class="small" data-t="Create Pattern">Create Pattern</button>
+          <button id="invSort" class="small" data-t-title="Drag an item to move it, or sort the whole chest" data-t="Sort">Sort</button><button id="btnSeal" class="small" data-t="Create Seal">Create Seal</button><button id="btnPattern" class="small" data-t="Create Pattern">Create Pattern</button>
           <button id="btnAddItems" class="primary small" data-t="+ Add items">+ Add items</button></span></div>
         <div class="seg" id="invFilters"></div>
         <div id="invScroll"><div class="grid" id="invGrid"></div></div>
@@ -95,7 +99,10 @@
       <div class="filters" id="recSources"></div>
       <div class="row" id="recOpts" style="margin-bottom:8px"></div>
       <input id="recSearch" placeholder="Search name, class or place" data-t-ph="Search name, class or place" style="margin-bottom:8px">
-      <div id="recList"></div>
+      <div id="recScroll">
+        <div id="recMake" class="hidden"></div>
+        <div id="recList"></div>
+      </div>
       <div id="recWarn" class="warn"></div>
     </div>
     <div id="recRight" class="ipanel"><div class="empty" data-t="Pick a unit to see it.">Pick a unit to see it.</div></div>

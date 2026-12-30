@@ -20,9 +20,9 @@ import ops
 from i18n import tr
 
 NULLABLE = {'title', 'sealSrc', 'assignedTool', 'specializedSkill'}
-NOT_IDS = {'name'}       # free text: a unit may be called like a skill
+NOT_IDS = {'name', 'rank'}       # free text: a unit may be called like a skill; the rank is handled with the unit
 FIELD_SHEET = {'learntSkills': 'skill', 'skillBars': 'skill', 'title': 'counter', 'sealSrc': 'item'}
-SHEETS = ('item', 'skill', 'status', 'trait', 'unitClass', 'counter')
+SHEETS = ('item', 'skill', 'status', 'trait', 'unitClass', 'counter', 'rank')
 
 
 def _editor_icons(game_dir):
@@ -59,10 +59,9 @@ def run(ss, gd, banner_dir, dry=False):
     is_bad = lambda v: isinstance(v, (hxs.Obj, hxs.Ref)) and v.uid in bad
 
     seal = lambda it: it.get('sealSrc') and it['sealSrc'] in invops.seal_sources(gd) and not foreign(it['sealSrc'], 'item')
-    player = ss.obj(ss.g.root['player'])
-    troop = [ss.obj(u) for u in (player['allUnits'] or [])] if player else []
+    troop = [ss.obj(u) for p in ss.players() for u in p['allUnits'] or []]
     mine = {u.uid for u in troop}
-    chest = ss.obj(player['inventory']) if player else None
+    chests = {ss.obj(p['inventory']).uid for p in ss.players() if p['inventory'] is not None}
     back = []       # the game's own parts of the troop's items that go
 
     def item_name(o):
@@ -117,6 +116,10 @@ def run(ss, gd, banner_dir, dry=False):
         for s in u.get('learntSkills') or []:
             if foreign(s, 'skill'):
                 rows.append('%s: %s' % (who(u), name('skill', s)))
+        if foreign(u.get('rank'), 'rank'):
+            rows.append('%s: %s' % (who(u), name('rank', u['rank'])))
+            if not dry:
+                ss.set(u, 'rank', 'None')     # the game writes no rank as the text None
         if foreign(u.get('title'), 'counter'):
             rows.append('%s: %s' % (who(u), ops.title_text(gd, u['title'], u.get('woman'), False)))
         for v in u.f.values():
@@ -130,7 +133,7 @@ def run(ss, gd, banner_dir, dry=False):
         if o.cls == 'st.Inventory':
             for e in o['content'] or []:
                 if isinstance(e, dict) and is_bad(e.get('k')):
-                    at_home = chest is not None and o.uid == chest.uid
+                    at_home = o.uid in chests
                     drop_item(e['k'], tr('Party chest') if at_home else tr('Outside the troop'), at_home)
 
     # 2. every field of the save
@@ -180,7 +183,7 @@ def run(ss, gd, banner_dir, dry=False):
                         ops._to_inventory(ss, gd, p)
             if seal(it):
                 invops.create_seal(ss, gd, it['sealSrc'])
-        if chest is not None and chest['content']:
+        for chest in (ss.objs[c] for c in chests):
             while chest['content'] and chest['content'][-1] is None:
                 chest['content'].pop()
                 ss.touch(chest, 'content')

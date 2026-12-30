@@ -11,8 +11,13 @@ marks it with chareditor/banner_icons.json. Icons past 60 are set here; the Bann
 selected (an empty cell, Bitmap with a null tile) until another one is picked there.
 
 Texture: 1024 x 1024; the left half is the banner face as the Banner window shows it (BannerCamp.fbx UVs, face
-x 92-487, y 290-800, quarterly splits x 288 / y 588), the right half the other face, mirrored. White symbol on black,
-the game paints it in the chosen icon colour."""
+x 92-487, y 290-800, quarterly splits x 288 / y 588), the right half the other face, mirrored (splits x 702). White symbol on black,
+the game paints it in the chosen icon colour.
+
+The same icon number is drawn in two more places, each from pictures of its own (2026-12-27): the banners of the fief
+(st.player.fief.FiefCity.updateBanners, FIEF) and the ship's sails (ent.NavigatingObject.updateSails, SAILS). The game
+loads them unchecked: without the fief's picture the Throne Room stays a black screen that cannot be left. So a custom
+icon always brings all of them (extras)."""
 from i18n import tr
 import base64
 import datetime
@@ -27,9 +32,19 @@ import pakfile
 
 B = 'assets/outdoor/camp/Banner_Camp/'
 LOGO = B + 'Logo/Logo_%02d_Albedo.png'
+FIEF = 'assets/interior/furnitures/DLC_fief/Fief_Banners_Logo/Fief_Banner_Logo_%02d.png'
+_SAIL = 'assets/outdoor/belerion/boat/worldmap/player/sails_ship/sails_masks/{0}_Sails/{0}_Sails_Logo/{0}_Sails_Logo_%02d_Albedo.jpg'
+# the two symbols on each kind of sail, measured on the game's own 512 px pictures: centre x, y, scale from the size of
+# the symbol on the camp's banner, and the most room it has (w, h)
+SAILS = {_SAIL.format('Lug'): ((120, 314, .83, 200, 215), (388, 320, .73, 175, 195)),
+         _SAIL.format('Square'): ((292, 176, 1.10, 250, 240), (402, 422, .585, 130, 130)),
+         _SAIL.format('Triangular'): ((158, 192, .40, 95, 100), (322, 354, .89, 200, 230))}
+FIEF_ROOM = (860, 900)              # the fief's picture is 1024 px with one big symbol in the middle
 MANIFEST = 'chareditor/banner_icons.json'
 FACE = (92, 290, 487, 800)          # left face of the banner in the texture
 SPLIT = (288, 588)                  # where the quarterly partition (Banner_Partition05) splits the face
+BACK = 990                           # x on the front + x on the back of the same point: the splits are at 288 and 702, and the
+                                     # game's own 75 icons are mirrored the same way (median 989.5), not round the middle, 1024
 FACE_MARGIN = (34, 22, 34, 22)      # kept clear in 'face' mode: the cloth folds round its edges (seen in game 2026-12-14)
 CENTRE = (290, 560, 360, 300)       # centre x, y and the biggest size of a centred icon, like the game's icons
 MODES = ('centre', 'face')
@@ -245,11 +260,118 @@ def texture(mask, mode):
     left.paste(m, (round(px), round(py)))
     full = Image.new('L', (1024, 1024), 0)
     full.paste(left, (0, 0))
-    full.paste(ImageOps.mirror(left), (512, 0))
+    back = Image.new('L', full.size, 0)
+    back.paste(ImageOps.mirror(left), (BACK - 512, 0))
+    from PIL import ImageChops
+    full = ImageChops.lighter(full, back)
     out = Image.merge('RGBA', (full, full, full, Image.new('L', full.size, 255)))
     b = io.BytesIO()
     out.save(b, 'PNG', optimize=True)
     return b.getvalue()
+
+
+def extra_paths(n):
+    """The pictures that icon n needs besides the camp's own."""
+    return [FIEF % n] + [p % n for p in SAILS]
+
+
+def _camp_symbol(tex, face=0):
+    """The symbol alone, as it stands on the left (0) or right (1) face of a camp texture."""
+    Image, *_ = _img()
+    m = Image.open(io.BytesIO(tex)).convert('L').crop((512 * face, 0, 512 * face + 512, 1024))
+    bb = m.point(lambda v: 255 if v > 100 else 0).getbbox()
+    if not bb:
+        raise Refuse(tr('no symbol found: use a light symbol on a dark or transparent background'))
+    return m.crop(bb)
+
+
+def extras(n, tex, mask=None, face=0):
+    """{path: bytes} of extra_paths(n), drawn from the camp texture; mask: the picture it was made of, for sharper edges."""
+    Image, *_ = _img()
+    sym = _camp_symbol(tex, face)
+    big = mask.crop(mask.getbbox()) if mask is not None else sym
+
+    def put(im, cx, cy, k):
+        w, h = max(1, round(sym.width * k)), max(1, round(sym.height * k))
+        s = big.resize((w, h), Image.LANCZOS)
+        im.paste(s, (round(cx - w / 2), round(cy - h / 2)))
+
+    im = Image.new('L', (1024, 1024), 0)
+    put(im, 512, 512, min(FIEF_ROOM[0] / sym.width, FIEF_ROOM[1] / sym.height))
+    im = im.point(lambda v: 255 if v >= 128 else 0)      # the game paints every pixel that is not black
+    b = io.BytesIO()
+    Image.merge('RGBA', (im, im, im, Image.new('L', im.size, 255))).save(b, 'PNG', optimize=True)
+    out = {FIEF % n: b.getvalue()}
+    for path, slots in SAILS.items():
+        im = Image.new('L', (512, 512), 0)
+        for cx, cy, k, w, h in slots:
+            put(im, cx, cy, min(k, w / sym.width, h / sym.height))
+        b = io.BytesIO()
+        im.convert('RGB').save(b, 'JPEG', quality=92)
+        out[path % n] = b.getvalue()
+    return out
+
+
+def complete(game_dir):
+    """Icons added by an editor up to 1.1 have only the camp's picture: draws the missing ones into the editor's pak.
+    Returns the numbers completed. Nothing else in the pak changes."""
+    info = pak_info(game_dir)
+    if not info['ours']:
+        return []
+    have = pakfile.read(info['path'])
+    short = [n for n in (int(m.group(1)) for m in (re.fullmatch(re.escape(LOGO).replace('%02d', r'(\d+)'), p) for p in have) if m)
+             if any(p not in have for p in extra_paths(n))]
+    if not short:
+        return []
+    files = _read_pak(info['path'])
+    for n in short:
+        for p, b in extras(n, files[LOGO % n]).items():
+            files.setdefault(p, b)
+    _write_pak(info, files)
+    return short
+
+
+def lacking(game_dir, gd):
+    """The game's own icons (60-75), and those of a mod, that lack pictures for the fief or the sails."""
+    info = pak_info(game_dir)
+    names = gd._asset_names() | (set(pakfile.read(info['path'])) if info['ours'] and info['loaded'] else set())
+    return [n for n in vanilla_numbers(gd) if any(p not in names for p in extra_paths(n))]
+
+
+def fill(game_dir, gd, n):
+    """Puts the pictures that icon n lacks into the editor's pak, made if there is none. Returns the pak's name, or
+    None when nothing was missing."""
+    if not n or n not in lacking(game_dir, gd):
+        return None
+    info, files, icons = custom_icons(game_dir)
+    if info['ours'] and not info['loaded']:
+        raise Refuse(tr('%s holds the custom icons but the game does not read it (a lower resN.pak is missing)', info['name']))
+    names = gd._asset_names() | set(files)
+    # the game's own sails 60-75 show the symbol the way the right face of the camp's banner does
+    new = extras(n, gd._asset(LOGO % n), face=0 if n in mod_numbers(gd) else 1)
+    files = dict(files, **{p: b for p, b in new.items() if p not in names})
+    files.setdefault(MANIFEST, _manifest([]))
+    _write_pak(info, files)
+    return info['name']
+
+
+def _manifest(icons):
+    return json.dumps({'about': 'Custom banner icons made by the Wartales Character Editor. '
+                                'Saves that use them need this file in the game folder.',
+                       'icons': icons}, indent=1).encode('utf-8')
+
+
+def _write_pak(info, files):
+    tmp = info['path'] + '.tmp'
+    try:
+        pakfile.write(tmp, files)
+        os.replace(tmp, info['path'])
+    except PermissionError:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise Refuse(tr('cannot write %s: close the game first', info['name']))
 
 
 def face_preview(gd, texture_bytes, width=220):
@@ -285,26 +407,17 @@ def add_custom(game_dir, gd, image_bytes, mode, name):
         raise Refuse(tr('%s holds the custom icons but the game does not read it (a lower resN.pak is missing)', info['name']))
     if not info['ours'] and os.path.exists(info['path']):
         raise Refuse(tr('%s already exists and is not the editor\'s', info['name']))
-    tex = texture(mask_from(image_bytes, trim=mode != 'face'), mode)
+    mask = mask_from(image_bytes, trim=mode != 'face')
+    tex = texture(mask, mode)
     used = set(vanilla_numbers(gd)) | {i['n'] for i in icons}
     n = max(used) + 1
     files = dict(files)
     files[LOGO % n] = tex
+    files.update(extras(n, tex, mask))
     icons = icons + [{'n': n, 'name': (name or '').strip()[:40] or 'Custom icon %d' % n, 'mode': mode,
                       'added': datetime.date.today().isoformat()}]
-    files[MANIFEST] = json.dumps({'about': 'Custom banner icons made by the Wartales Character Editor. '
-                                           'Saves that use them need this file in the game folder.',
-                                  'icons': icons}, indent=1).encode('utf-8')
-    tmp = info['path'] + '.tmp'
-    try:
-        pakfile.write(tmp, files)
-        os.replace(tmp, info['path'])
-    except PermissionError:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        raise Refuse(tr('cannot write %s: close the game first', info['name']))
+    files[MANIFEST] = _manifest(icons)
+    _write_pak(info, files)
     return n, info['name']
 
 
@@ -315,16 +428,9 @@ def replace_custom(game_dir, n, image_bytes, mode):
     if not icon:
         raise Refuse(tr('custom icon %d is not in the editor\'s pak', n))
     files = dict(files)
-    files[LOGO % n] = texture(mask_from(image_bytes, trim=mode != 'face'), mode)
+    mask = mask_from(image_bytes, trim=mode != 'face')
+    files[LOGO % n] = texture(mask, mode)
+    files.update(extras(n, files[LOGO % n], mask))
     icon[0]['mode'] = mode
     files[MANIFEST] = json.dumps(dict(json.loads(files[MANIFEST].decode('utf-8')), icons=icons), indent=1).encode('utf-8')
-    tmp = info['path'] + '.tmp'
-    try:
-        pakfile.write(tmp, files)
-        os.replace(tmp, info['path'])
-    except PermissionError:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        raise Refuse(tr('cannot write %s: close the game first', info['name']))
+    _write_pak(info, files)

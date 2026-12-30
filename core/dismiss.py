@@ -36,7 +36,7 @@ def _children(v, out):
         _children(v.v, out)
 
 
-def _reach(ss, stop=None):
+def reach(ss, stop=None):
     """uids of every object the save still holds, walking from its root without entering `stop`."""
     seen, todo = set(), [ss.g.root.uid]
     while todo:
@@ -61,7 +61,7 @@ def why_not(ss, gd, uid):
         _, base, _ = ops.class_objs(ss, x)
         kind = base['kind'] if base is not None else x.get('kind')
         return not ops.is_prisoner(x) and not x['flags'] & bit('Accompany') and traitrules.body(gd, kind) == 'human'
-    others = [ss.obj(x) for x in ss.obj(ss.g.root['player'])['allUnits'] or []]
+    others = [ss.obj(x) for x in ss.player()['allUnits'] or []]
     if companion(u) and not any(companion(x) for x in others if x.uid != uid):
         return tr('the troop needs at least one companion')
     if bench.fights(ss, gd, u) and not bench.others_fight(ss, gd, uid):
@@ -74,12 +74,12 @@ def dismiss(ss, gd, uid):
     if why:
         raise Refuse(why)
     u = ops.unit(ss, uid)
-    pl = ss.obj(ss.g.root['player'])
+    pl = ss.player()
     if not any(ss.obj(x).uid == uid for x in pl['allUnits'] or []):
         raise Refuse(tr('unit #%d not found', uid))
     _, base, _ = ops.class_objs(ss, u)
     name = u['name'] or gd.name('unitClass', base['kind'] if base is not None else u.get('kind')) or uid
-    before = _reach(ss)
+    before = reach(ss)
     is_u = lambda x: isinstance(x, (hxs.Obj, hxs.Ref)) and x.uid == uid
 
     def without(o, field, test):
@@ -136,11 +136,11 @@ def dismiss(ss, gd, uid):
 
     ss.set(u, 'persist', 'None')
     ss.set(u, 'owner', None)
-    if uid in _reach(ss, stop=uid):   # still named somewhere: an empty shell, as the game leaves it
+    if uid in reach(ss, stop=uid):   # still named somewhere: an empty shell, as the game leaves it
         for f, v in (('relations', []), ('counterMap', None), ('status', [])):
             if u.get(f):
                 ss.set(u, f, v)
-    for x in before - _reach(ss):
+    for x in before - reach(ss):
         o = ss.objs[x]
         if o.cls.startswith(('st.item.', 'st.Item')) and o.uid not in ss.gone and not (
                 (gd.items.get(o.get('kind')) or {}).get('props') or {}).get('flags', 0) & ITEM_KEEP_ON_REMOVE:

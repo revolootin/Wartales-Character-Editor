@@ -82,6 +82,34 @@ def set_attribute_ups(ss, uid, attr, value):
     ss.note('%s: %s +%d' % (u['name'], attr, value))
 
 
+def will_max(gd):
+    """The most Willpower the game rolls up or down for a unit offered for hire (constant MoraleRandomization)."""
+    return int(next((x.get('value') for x in gd.lines('constant') if x.get('id') == 'MoraleRandomization'), None) or 5)
+
+
+def check_will(gd, n):
+    """ent.p.Npc.getUnit: + or - 1 to the maximum, never 0."""
+    top = will_max(gd)
+    if type(n) is not int or not 1 <= abs(n) <= top:
+        raise Refuse(tr('the Willpower roll must be 1 to %s, up or down', top))
+    return n
+
+
+def set_will_roll(ss, gd, uid, n):
+    """The base Willpower entry of unit.upgrades. Units that were never offered for hire (the starting troop, captured or
+    story units) have none and get one. The number is drawn by the caller, so that an edit played again stays the same."""
+    check_will(gd, n)
+    u = unit(ss, uid)
+    ups = [dict(x) for x in (u.get('upgrades') or [])]
+    old = next((x for x in ups if x['a'] == 'Willpower' and x['base']), None)
+    if old:
+        old['v'] = n
+    else:
+        ups.append({'a': 'Willpower', 'base': True, 'v': n})
+    ss.set(u, 'upgrades', ups)
+    ss.note(tr('%s: Willpower roll %s', u['name'], '%+d' % n))
+
+
 def rename(ss, uid, name):
     name = (name or '').strip()
     if not name or len(name) > 40:
@@ -127,7 +155,7 @@ def titles_taken(ss, except_uid=None):
     """{title: unit name} held by the player's other units. Same set as the game's check (st.Unit.counter uses
     GameState.getUnitsWithComptoir: the troop plus the units assigned to trading posts), so one title per company."""
     live = lambda r: ss.objs.get(r.uid) if r is not None else None  # the edited objects, not the loaded ones
-    units = [live(r) for r in (ss.save.player['allUnits'] or [])]
+    units = [live(r) for p in ss.players() for r in p['allUnits'] or []]
     for o in ss.objs.values():
         if 'assignedUnits' in o.f:
             units += [live(r) for r in (o.f['assignedUnits'].v or [])]
@@ -177,6 +205,76 @@ def set_title(ss, gd, uid, kind):
     if zeroed:
         ss.touch(u, 'counterMap')
     ss.note(tr('%s: title %s removed%s', u['name'], old, tr(', counter set to 0') if zeroed else ''))
+
+
+def ranks(gd):
+    """{id: row} of the ranks a unit can hold (sheet rank, without None)."""
+    return {x['id']: x for x in gd.lines('rank') if x.get('id') and x['id'] != 'None'}
+
+
+KNIGHT_CUP = 'G3OrderKnightTool'   # the Cup of the Valiant, the camp tool that names the Knight
+
+
+def horseman_only(row):
+    """Ranks the game never appoints (flag SpecialApply: the Knight). The Cup of the Valiant gives it, and its window
+    (ui.win.OrderKnightTool) only takes a Horseman who has no rank and is no prisoner; animals are not listed."""
+    return bool((row.get('flags') or 0) & 1)
+
+
+def rank_holders(ss, except_uid=None):
+    """{rank: [unit names]} in the troop: every player's units, as st.player.Simulation.countRanked counts them."""
+    out = {}
+    for p in ss.players():
+        for r in p.get('allUnits') or []:
+            u = ss.obj(r)
+            if u is not None and u.uid != except_uid and u.get('rank') not in (None, 'None'):
+                out.setdefault(u['rank'], []).append(u['name'])
+    return out
+
+
+def set_rank(ss, gd, uid, kind):
+    """kind = a rank id, or None to take the rank away. The same as st.Unit.setRank: the rank, and for a Captain the
+    flag "had a Captain" (bit 0 of Simulation.flags), the count of days without one back to 0 and the Strategy Table
+    learnt; an appointment the game was offering for this rank is used up. rank.max per troop, as in the game.
+    What a Captain unlocked stays when the rank goes, also as in the game."""
+    u = unit(ss, uid)
+    if 'rank' not in u.f:
+        raise Refuse(tr('this save has no rank field on units'))
+    old = u['rank'] if u['rank'] not in (None, 'None') else None
+    if not kind:
+        if not old:
+            raise Refuse(tr('%s has no rank', u['name']))
+        ss.set(u, 'rank', 'None')
+        ss.note(tr('%s: rank %s removed', u['name'], gd.name('rank', old)))
+        return
+    if old:
+        raise Refuse(tr('%s already has a rank: remove it first', u['name']))
+    row = ranks(gd).get(kind)
+    if row is None:
+        raise Refuse(tr('%s is not a rank', kind))
+    if horseman_only(row):
+        import horseman
+        if horseman.block(ss, u) is None:
+            raise Refuse(tr('only a Horseman can be a %s', gd.name('rank', kind)))
+    held, most = rank_holders(ss, uid).get(kind, []), row.get('max', -1)
+    if 0 <= most <= len(held):
+        raise Refuse(tr('the troop already has its %s: %s', gd.name('rank', kind), ', '.join(held)))
+    ss.set(u, 'rank', kind)
+    for o in list(ss.objs.values()):
+        if o.cls == 'st.player.Simulation':
+            if kind == 'Captain' and not o['flags'] & 1:
+                ss.set(o, 'flags', o['flags'] | 1)
+            if o.get('allowChooseRank') == kind:
+                ss.set(o, 'allowChooseRank', None)
+        elif o.cls == 'st.player.Progress' and kind == 'Captain':
+            for k, c in o.get('counters') or []:
+                if k == 'DaysWithoutCaptain' and c['total']:
+                    c['total'] = 0
+                    ss.touch(o, 'counters')
+            learnt = o.get('learntBonuses') or []
+            if 'StrategyTableUnlocked' not in learnt:
+                ss.set(o, 'learntBonuses', list(learnt) + ['StrategyTableUnlocked'])
+    ss.note(tr('%s: rank %s', u['name'], gd.name('rank', kind)))
 
 
 def _new_trait(ss, u, kind, level=0, xp=0, target=None):
@@ -365,7 +463,8 @@ def set_class(ss, uid, kind):
     ss.note(tr('%s: class %s', u['name'], kind))
 
 
-APPEARANCE_KEYS = ('woman', 'set', 'face', 'hair', 'beard', 'skinColor', 'hairColor')
+APPEARANCE_KEYS = ('woman', 'set', 'face', 'hair', 'beard', 'skinColor', 'hairColor', 'tattoo', 'tattooColor',
+                   'warpaint', 'warpaintColor')
 HORSE_KEYS = ('coatColor', 'coatPattern', 'patternColor', 'faceMark', 'legMark')
 SPECIAL_COATS = (13,)   # chars/config.json horse.excludeFromGen.colors: never rolled (coat 13 has its own shine)
 PINTO_BASE = ((2, (7, 8)), (1, (1, 2, 3, 4, 5, 6)))   # horse.pintoBaseColor: a pinto's base coat
@@ -388,10 +487,8 @@ def horse_options(counts, cur):
             'leg_marks': list(range(0, counts['leg_marks'] + 1)), 'pinto_base': pinto_base(pattern) if pattern else None}
 
 
-def set_horse_look(ss, uid, changes, counts):
-    """Coat, pinto pattern and its colour, face and leg marks of a war horse (skinData), game rules as horse_options."""
-    u = unit(ss, uid)
-    sd = u.get('skinData')
+def horse_look(sd, changes, counts):
+    """The skinData of a war horse after `changes` (keys HORSE_KEYS), by the game's rules (horse_options)."""
     if not isinstance(sd, dict):
         sd = {}   # no skin yet (class changed into a horse): the game would roll one, the editor sets it instead
     if not sd.get('coatColor'):
@@ -428,6 +525,13 @@ def set_horse_look(ss, uid, changes, counts):
             raise Refuse(tr('%s %s does not exist', k, new[k]))
         if not new.get(k):
             new.pop(k, None)
+    return new
+
+
+def set_horse_look(ss, uid, changes, counts):
+    """Coat, pinto pattern and its colour, face and leg marks of a war horse (skinData), game rules as horse_options."""
+    u = unit(ss, uid)
+    new = horse_look(u.get('skinData'), changes, counts)
     ss.set(u, 'skinData', new)
     ss.note(tr('%s: coat %s', u['name'], ', '.join('%s %s' % (k, new.get(k, 0)) for k in HORSE_KEYS)))
 
@@ -444,8 +548,10 @@ def set_pony_look(ss, uid, tex, counts):
     ss.note(tr('%s: pony coat %d', u['name'], tex + 1))
 
 
-def set_appearance(ss, gd, uid, changes):
-    """Sex, face set, face, hair, beard, skin and hair colour.
+def human_look(gd, sd, was_woman, changes):
+    """(woman, skinData) after `changes`.
+
+    Sex, face set, face, hair, beard, skin and hair colour, tattoo and war paint (0 = none) with their colours.
 
     Barber rules (ui.win.UnitCustomize): a sex change sets beard -2 (woman) / -1 (man, no beard) and moves a face the
     new sex lacks to the first face of its set; hairs and colours come from the skin palette.
@@ -453,22 +559,18 @@ def set_appearance(ss, gd, uid, changes):
     e.g. Belerion) picks the first face of that set; whenever the face belongs to another palette the palette becomes
     the face's (as every generated unit has), skin and hair colours keep their place in the palette (clamped) and a
     hair the new palette lacks becomes its first hair."""
-    u = unit(ss, uid)
-    sd = u.get('skinData')
-    if not isinstance(sd, dict) or 'face' not in sd:
-        raise Refuse(tr('this unit has no human appearance data'))
     bad = [k for k in changes if k not in APPEARANCE_KEYS]
     if bad:
         raise Refuse(tr('unknown appearance field %s', ', '.join(bad)))
     a = gd.appearance()
     new = dict(sd)
-    woman = bool(changes.get('woman', u.get('woman')))
+    woman = bool(changes.get('woman', was_woman))
     cur_set = gd.face_set(sd['face'])
     want_set = int(changes['set']) if changes.get('set') is not None else cur_set
     faces = gd.set_faces(woman, want_set)
     if not faces:
         raise Refuse(tr('no woman face in that face set') if woman else tr('no man face in that face set'))
-    if woman != bool(u.get('woman')):
+    if woman != bool(was_woman):
         new['beard'] = -2 if woman else -1
     if 'face' in changes:
         new['face'] = int(changes['face'])
@@ -493,17 +595,40 @@ def set_appearance(ss, gd, uid, changes):
             new[k] = int(changes[k])
             if new[k] not in opts[o]:
                 raise Refuse(tr('%s %s is not offered by the game for this unit', k, new[k]))
+    for k, n in (('tattoo', a['tattoo_count']), ('warpaint', a['warpaint_count'])):
+        if k in changes:
+            new[k] = int(changes[k])
+            if not 0 <= new[k] <= n:
+                raise Refuse(tr('%s %s is not offered by the game for this unit', k, new[k]))
+        ck = k + 'Color'
+        if ck in changes:
+            new[ck] = int(changes[ck])
+            if new[ck] not in a['tattoo_colors']:
+                raise Refuse(tr('%s %s is not offered by the game for this unit', ck, new[ck]))
+        elif changes.get(k) and new.get(ck) not in a['tattoo_colors'] and a['tattoo_colors']:
+            # older saves have no colour of their own (a war paint then takes the tattoo's: ent.UnitView.applySkin)
+            new[ck] = new['tattooColor'] if new.get('tattooColor') in a['tattoo_colors'] else a['tattoo_colors'][0]
+    return woman, new
+
+
+def set_appearance(ss, gd, uid, changes):
+    """The look of a human unit after `changes`, by the rules of human_look."""
+    u = unit(ss, uid)
+    sd = u.get('skinData')
+    if not isinstance(sd, dict) or 'face' not in sd:
+        raise Refuse(tr('this unit has no human appearance data'))
+    woman, new = human_look(gd, sd, u.get('woman'), changes)
     if woman != bool(u.get('woman')):
         ss.set(u, 'woman', woman)
     ss.set(u, 'skinData', new)
     what = []
     for k in changes:
         if k == 'set':
-            what.append(tr('face set %s', a['sets'][want_set]['name']))
+            what.append(tr('face set %s', gd.appearance()['sets'][int(changes['set'])]['name']))
         else:
             what.append('%s %s' % (k, changes[k]))
-    if pal != old_pal:
-        what.append('palette %s' % pal)
+    if new.get('skinPalette') != sd.get('skinPalette'):
+        what.append('palette %s' % new.get('skinPalette'))
     ss.note(tr('%s: appearance %s', u['name'], ', '.join(what)))
 
 

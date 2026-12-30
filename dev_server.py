@@ -21,11 +21,12 @@ def list_copies():
     os.makedirs(COPY_DIR, exist_ok=True)
     out = []
     for s in _orig_list()['saves']:
-        dst = os.path.join(COPY_DIR, s['name'])
+        dst = os.path.join(COPY_DIR, 'beta' if s['beta'] else '', s['name'])
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
         if not os.path.exists(dst):
             shutil.copy2(s['path'], dst)
         out.append(dict(s, path=dst, name=s['name'] + ' (dev copy)'))
-    return {'ok': True, 'saves': out}
+    return {'ok': True, 'saves': out, 'folder': COPY_DIR}
 
 
 A.list_saves = list_copies

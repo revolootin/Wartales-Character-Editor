@@ -53,6 +53,12 @@ def old(save_folder, days):
     return out
 
 
+def target(save_folder, name):
+    """(the backup's file, the save it goes back to) of a backup in the list, or None."""
+    r = next((r for r in rows(save_folder) if r['name'] == name), None)
+    return (os.path.join(save_folder, FOLDER, name), os.path.join(save_folder, r['save'])) if r else None
+
+
 def delete(save_folder, names):
     """Deletes backups by name; returns how many went."""
     d, n = os.path.join(save_folder, FOLDER), 0

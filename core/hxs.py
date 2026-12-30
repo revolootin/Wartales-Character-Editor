@@ -225,6 +225,24 @@ class Header:
         self.entries.insert(len(self.classes) - 1, (name, idx, crc))
         self.added.append(name)
 
+    def add_enum(self, name, cases):
+        """Declare an enum the save never used (cases without arguments only): listed after the classes, index 0."""
+        if name in self.schemas:
+            return
+        rec = bytearray((1, 0))
+        wint_to(rec, len(cases) + 1)
+        for n in cases:
+            wstr_to(rec, n)
+        wint_to(rec, len(cases) + 1)
+        for _ in cases:
+            write_type(rec, None)
+        crc = zlib.crc32(b'\x00' + bytes(rec[1:]))
+        crc = crc - (1 << 32) if crc >= 1 << 31 else crc
+        self.schemas[name] = self.enums[name] = {'final': False, 'fields': [(n, None) for n in cases], 'index': 0}
+        self.raw[name] = bytes(rec)
+        self.entries.append((name, 0, crc))
+        self.added.append(name)
+
     def bytes(self, original):
         """Header bytes: the original ones when nothing was added, else rebuilt (classes by increasing index first)."""
         if not self.added:

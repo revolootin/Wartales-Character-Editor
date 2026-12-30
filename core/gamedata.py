@@ -60,6 +60,15 @@ def pak_index(path):
     return out
 
 
+class Unreadable(Exception):
+    """A .pak of the game folder that cannot be read: its file name and why. The editor reads what the game's own
+    files hold and does not adapt to damaged ones (user 2026-12-22): the interface explains it (app.js notReadable)."""
+
+    def __init__(self, pak, why):
+        super().__init__('%s: %s' % (os.path.basename(pak), why))
+        self.pak, self.why = os.path.basename(pak), '%s: %s' % (type(why).__name__, why)
+
+
 class Paks:
     """res.pak + resN.pak overlay: the last pak that has a file wins."""
 
@@ -73,7 +82,11 @@ class Paks:
         for p in names:
             if not os.path.exists(p):
                 continue
-            for k, v in pak_index(p).items():
+            try:
+                index = pak_index(p)
+            except Exception as ex:
+                raise Unreadable(p, ex) from ex
+            for k, v in index.items():
                 self.files[k] = (p, v[0], v[1])
             self.used.append(p)
 
@@ -113,12 +126,42 @@ def item_category(chain):
     return 'Misc'
 
 
+# finer groups for the two menus of the item window (user, 2026-12-28), from the same chain: the first match wins
+ITEM_GROUPS = (
+    ('Animal Gear', ('AnimalArmor', 'AnimalAccessory')), ('Weapons', ('Weapon', 'LeftHand')), ('Helmets', ('Helmet',)),
+    ('Armour', ('Armor', 'ArmorLayer')), ('Accessories', ('Accessory',)), ('Food and Drink', ('Food',)),
+    ('Consumables', ('Consumable', 'Remedy', 'Injection')), ('Resources', ('Component', 'TradeGoods', 'Luxuries')),
+    ('Tavern', ('TavernTool', 'TavernGround', 'TavernWall', 'TavernWallDecoration')), ('Camp', ('Tool',)),
+    ('Ship', ('Hull', 'Rig', 'FigureHead', 'Ballista', 'Ammunition')), ('Maps and Books', ('Map', 'TrackMap', 'Codex', 'BundleForge')))
+
+
+def item_group(chain):
+    return next((g for g, types in ITEM_GROUPS if set(types) & set(chain)), 'Misc')
+
+
+# Tables of data.cdb that the editor can do without. An older game, or a mod made for one, may not have them: they
+# count as empty and the interface says so (GameData.missing). Reported on Nexus, 2026-12-29: "Unexpected error: 'rank'".
+# Without any other table the data is not usable: Unreadable.
+SPARE_SHEETS = ('rank', 'counter', 'bonus', 'startChoice', 'goal', 'battle', 'fiefPlace', 'loot', 'craft', 'icon', 'region')
+
+
 class GameData:
     def __init__(self, game_dir=DEFAULT_GAME, lang='en', extra_paks=()):
         self.game_dir = game_dir
         self.paks = Paks(game_dir, extra_paks)
+        data_pak = self.paks.files.get('data.cdb', (os.path.join(game_dir, 'res.pak'),))[0]
+        try:
+            self._load(lang)
+        except Exception as ex:
+            raise Unreadable(data_pak, ex) from ex
+
+    def _load(self, lang):
         cdb = json.loads(self.paks.read('data.cdb').decode('utf-8'))
         self.sheets = {s['name']: s for s in cdb['sheets']}
+        self.missing = [n for n in SPARE_SHEETS if n not in self.sheets]
+        for n in self.missing:
+            self.sheets[n] = {'name': n, 'columns': [], 'lines': []}
+        self.data_pak = os.path.basename(self.paks.files['data.cdb'][0])
         self.langs = sorted(re.match(r'lang/export_(.+)\.xml$', k).group(1)
                             for k in self.paks.files if re.match(r'lang/export_(.+)\.xml$', k))
         self.set_lang(lang)
@@ -128,7 +171,7 @@ class GameData:
         self._build()
 
     MODDED_SHEETS = {'item': 'items', 'skill': 'skills', 'status': 'statuses', 'trait': 'traits', 'unitClass': 'classes',
-                     'counter': None}  # unit titles
+                     'groupType': 'group_types', 'counter': None, 'rank': None}  # counter: unit titles
 
     def modded(self, sheet):
         """Ids of a sheet that a mod added: in the data the game loads, but not in its own res.pak. A save that holds
@@ -156,6 +199,7 @@ class GameData:
         if lang not in self.langs:
             lang = 'en'
         self.lang = lang
+        self._appearance = None   # names of the face sets
         root = ET.fromstring(self.paks.read('lang/export_%s.xml' % lang))
         self._export = {sh.get('name'): sh for sh in root}
         self._ui = {}
@@ -226,6 +270,7 @@ class GameData:
         return c['typeStr'].split(':', 1)[1].split(',')
 
     def _build(self):
+        self.lines('constant')      # no wages, levels or prices without it: Unreadable now, not an error on every page
         self.classes = {x['id']: x for x in self.lines('unitClass')}
         self.traits = {x['id']: x for x in self.lines('trait')}
         self.skills = {x['id']: x for x in self.lines('skill')}
@@ -419,9 +464,13 @@ class GameData:
         props = row.get('props') or {} if props is None else props
         if not t and props.get('copyDesc'):  # Shielding II-V: the text of Shielding I with their own values
             t = self.text(sheet, props['copyDesc'], 'desc')
+        if not t and sheet == 'status' and props.get('descSkill') in self.skills:  # Punished: the text of a skill
+            return self._describe('skill', props['descSkill'], extra_vars)
         if not t:
             return ''
         vars_ = dict(props)
+        if sheet == 'trait':
+            vars_.update(self._trait_vars(props, (extra_vars or {}).get('trait_level')))
         vars_.update(extra_vars or {})
         for b in props.get('bonuses') or []:  # ::LayerGuard:: = the value of the bonus LayerGuard the skill gives
             if isinstance(b, dict) and b.get('bonus') and isinstance(b.get('value'), (int, float)):
@@ -463,15 +512,21 @@ class GameData:
             return '?'
 
         def lvl_attr(m):
-            vals = [a.get('value') for a in alist if a.get('kind') == m.group(1) and a.get('value') is not None]
-            return '/'.join(num(v) for v in vals) + ('%' if m.group(2) else '') if vals else '?'
+            vals = [a.get('value') for a in alist if a.get('kind') == m.group(1) and a.get('value') is not None
+                    and (sheet != 'trait' or None in (a.get('level'), vars_['trait_level']) or a['level'] == vars_['trait_level'])]
+            if 'us' in m.group(2):  # unsigned: the text says 'decreased by'
+                vals = [abs(v) for v in vals]
+            vals = vals[:1] if len(set(vals)) == 1 else vals
+            plus = '+' if re.search(r',\s*s\b', m.group(2)) and vals and vals[0] > 0 else ''
+            return plus + '/'.join(num(v) for v in vals) + ('%' if '%' in m.group(2) else '') if vals else '?'
         if sheet == 'status':
             # the texts say "reduced by", so the game shows the size without the sign; the kind of werewolf is not known yet
             for k, v in vars_.items():
                 if k.startswith('ATTR') and isinstance(v, (int, float)):
                     vars_[k] = abs(v)
             t = t.replace(' (::werewolfKind::)', '')
-        t = re.sub(r'::levelAttribute\((\w+)\s*,?\s*(%?)\)::', lvl_attr, t)
+        t = re.sub(r'::levelAttribute\((\w+)((?:\s*,\s*(?:us|s|%))*)\s*\)::', lvl_attr, t)
+        t = re.sub(r'::percent\(us\)::', lambda m: var(re.match(r'::(\w+)::', '::percent_value::')).replace('-', ''), t)
         t = re.sub(r'::(\w+)::', var, t)
 
         def br(m):
@@ -480,12 +535,78 @@ class GameData:
                 return str(vars_[k])
             return (self.text('status', k) or self.text('attribute', k) or self.text('icon', k, 'text')
                     or self.text('skill', k) or self.text('counter', k) or self.text('place', k, 'world.name')
-                    or self.text('unitClass', k) or k)
+                    or self.text('unitClass', k) or self.text('item', k) or k)
         t = re.sub(r'\[(\w+)\]', br, t)
         t = re.sub(r'<(skill|iskill|item)>(.*?)</\1?>',
                    lambda m: self.text('skill', m.group(2)) or self.text('item', m.group(2)) or m.group(2), t)
-        t = re.sub(r'<[^>]+>', '', t).replace('&lt;', '<').replace('&gt;', '>')
+        t = self._icons_to_names(t)
+        t = re.sub(r'<[^>]+>', '', t).replace('&lt;', '<').replace('&gt;', '>').replace('%%', '%')
         return re.sub(r'[ \t]*\n[ \t]*', '\n', t).strip()
+
+    # the tags the game draws as an icon beside a number (Tools.hx), and the icon each one shows
+    _ICON_TAGS = {'ap': 'ActionPoint', 'apt': 'ActionPointBonus', 'happy': 'Happiness', 'gold': 'Gold', 'food': 'Food',
+                  'inf': 'Influence', 'influence': 'Influence', 'TavernPrestige': 'TavernPrestige'}
+    # as the game writes them inside a sentence (its icon names are titles): (one, several)
+    _ICON_WORDS = {
+        'en': {'ActionPoint': ('Valour Point', 'Valour Points'), 'Food': ('food', 'food'),
+               'ActionPointBonus': ('Temporary Valour Point', 'Temporary Valour Points')},
+        'pt-BR': {'ActionPoint': ('Ponto de Valor', 'Pontos de Valor'), 'Food': ('comida', 'comida'),
+                  'ActionPointBonus': ('Ponto de Valor temporário', 'Pontos de Valor temporários')}}
+
+    def _icons_to_names(self, t):
+        """The editor shows plain text, so an icon's name takes its place: 'gain <apt>1</apt>' -> 'gain 1 Temporary
+        Valour Point'. Not when the sentence already names it ('<happy>5</happy> additional Happiness')."""
+        def words(icon, kind='icon'):
+            w = self._ICON_WORDS.get(self.lang, {}).get(icon) if kind == 'icon' else None
+            n = self.text('icon', icon, 'text') if kind == 'icon' else self.text('item', icon)
+            return w or ((n, n) if n else None)
+
+        def put(m, icon, inner, kind='icon'):
+            w = words(icon, kind)
+            plain = re.sub(r'<[^>]+>', '', inner).strip()
+            if not w or (plain and not re.search(r'[\d?]', plain)):  # '<ap>Valour Points</ap>'
+                return inner
+            if not plain:
+                return w[0]
+            start = max(t.rfind('\n', 0, m.start()), t.rfind('. ', 0, m.start())) + 1
+            ends = [e for e in (t.find('\n', m.end()), t.find('. ', m.end())) if e >= 0]
+            sentence = re.sub(r'<[^>]+>', '', t[start:m.start()] + ' ' + t[m.end():min(ends + [len(t)])]).lower()
+            base = words('ActionPoint') if icon == 'ActionPointBonus' else w
+            if any(x.lower() in sentence for x in base):
+                return inner
+            return plain + ' ' + w[0 if re.fullmatch(r'[+-]?1', plain) else 1]
+
+        t = re.sub(r'<(%s)>(.*?)</\1>' % '|'.join(self._ICON_TAGS),
+                   lambda m: put(m, self._ICON_TAGS[m.group(1)], m.group(2)), t)
+        return re.sub(r'<img src="(icon|item)/(\w+)"\s*/>\s*([+-]?\d[\d.]*(?<!\.)|\?)',
+                      lambda m: put(m, m.group(2), m.group(3), m.group(1)), t)
+
+    def _trait_vars(self, props, level):
+        """The numbers of a trait's text as st.UnitTrait.getDesc picks them (UnitTrait.hx 100-144): ::value:: is the
+        trait's happiness, else its value, else its first attribute, else the value of its level (horse traits; level counts
+        from 0, None = the values of all levels, 10/15/20/25); the other names are in vars, the trait's or its level's. A
+        tavern trait's number is its first bonus, without the sign: the text says 'Lowers' or 'Increases'."""
+        levels = [x for x in props.get('levels') or [] if isinstance(x, dict)]
+        rows = levels if level is None else levels[min(level, len(levels) - 1):][:1]
+
+        def each(vals):
+            vals = [v for v in vals if v is not None]
+            return None if not vals else vals[0] if len(set(vals)) == 1 else '/'.join('%g' % v for v in vals)
+        out = {'trait_level': level}
+        if not isinstance(props.get('vars'), dict):
+            for k in {k for x in rows for k in x.get('vars') or {}}:
+                out[k] = each([(x.get('vars') or {}).get(k) for x in rows])
+        if props.get('happiness') is not None:
+            out['value'] = props['happiness']
+        elif props.get('value') is None and not props.get('attributes'):
+            bonus = next((b['value'] for b in props.get('contentBonuses') or [] if isinstance(b, dict) and b.get('value') is not None), None)
+            v = each([x.get('value') for x in rows])
+            v = abs(bonus) if v is None and bonus is not None else v
+            if v is not None:
+                out['value'] = v
+        names = [self.name('unitClass', c) for c in ('Werewolf', 'WerewolfBear') if c in self.classes]
+        out['werewolfKind'] = ' / '.join(names) or '?'
+        return out
 
     def refs(self, sheet, i, depth=2, limit=10):
         """Statuses and skills a description names ([Brutality], tooltipStatus, <skill>X</skill>), with their own
@@ -521,6 +642,8 @@ class GameData:
                 desc = re.sub(r'\s*\([^()\n]*\?%?\s*\)', '', desc)  # "(currently: ?%)" / "(maximum: ?)" -> ""
                 desc = '\n'.join(x for x in desc.split('\n') if not re.search(r':\s*\?|\?%?\s*$', x)).strip()
                 name = self.text(kind, n, 'text') if kind == 'icon' else self.text(kind, n)
+                if not name and kind == 'status':  # a belt's status has no name of its own: its skill's (Leather Straps)
+                    name = self.text('skill', n)
                 name = re.sub(r'<[^>]+>', '', name or '').strip()  # "Exasperation: <b>Weapon</b>" -> plain text
                 if not desc or not name:
                     continue
@@ -583,6 +706,18 @@ class GameData:
                 return out
             palettes.append({'skin': row(0), 'hair': row(1) if im.height > 1 else []})
             p += 1
+        # tattoos and war paints: masks painted on the head, one per sex; save value 1..n, 0 = none (prefab.Npc config)
+        def marks(path):
+            n = 0
+            while all(path % (n + 1, s) in names for s in 'MW'):
+                n += 1
+            return n
+        mark_colors = []
+        if 'chars/unitTattooColors.png' in names:
+            im = Image.open(io.BytesIO(self._asset('chars/unitTattooColors.png'))).convert('RGBA')
+            for y in range(im.height):
+                r, g, b, _ = im.getpixel((0, y))
+                mark_colors.append(((0xFF << 24) | (r << 16) | (g << 8) | b) - (1 << 32))
         face_palette, face_group = {}, {}
         for pal, faces in enumerate(cfg.get('paletteFaces') or []):
             grp = next((g for g, ps in enumerate(cfg.get('paletteFacesGroup') or []) if pal in ps), None)
@@ -609,7 +744,9 @@ class GameData:
             'face_count': {'M': count('chars/Basemesh/ModelFace'), 'F': count('chars/Basemesh/ModelFace', 'W')},
             'hair_count': count('chars/Hair/Hair'), 'beard_count': count('chars/Hair/Beard'),
             'palettes': palettes, 'face_palette': face_palette, 'face_group': face_group,
-            'palette_hairs': cfg.get('paletteHairs') or []}
+            'palette_hairs': cfg.get('paletteHairs') or [],
+            'tattoo_count': marks('chars/Face/Tattoo/Tattoo%d_%s.png'),
+            'warpaint_count': marks('chars/Face/Warpaint/%d_%s.png'), 'tattoo_colors': mark_colors}
         return self._appearance
 
     @staticmethod
@@ -649,7 +786,9 @@ class GameData:
         hairs = [-1] + [h - 1 for h in ph if 0 < h <= a['hair_count']]
         pal = a['palettes'][palette] if 0 <= palette < len(a['palettes']) else {'skin': [], 'hair': []}
         return {'faces': faces, 'hairs': hairs, 'beards': [-2] if woman else list(range(-1, a['beard_count'])),
-                'skin_colors': pal['skin'], 'hair_colors': pal['hair']}
+                'skin_colors': pal['skin'], 'hair_colors': pal['hair'],
+                'tattoos': list(range(a['tattoo_count'] + 1)), 'warpaints': list(range(a['warpaint_count'] + 1)),
+                'mark_colors': a['tattoo_colors']}
 
     # ---------- icons
     def icon_png(self, icon, size=48):

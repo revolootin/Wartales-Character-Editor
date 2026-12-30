@@ -41,7 +41,7 @@ def fights(ss, gd, u):
 
 
 def others_fight(ss, gd, uid):
-    troop = [ss.obj(x) for x in ss.obj(ss.g.root['player'])['allUnits'] or [] if x.uid != uid]
+    troop = [ss.obj(x) for x in ss.player()['allUnits'] or [] if x.uid != uid]
     return any(fights(ss, gd, x) for x in troop if x is not None and not x['flags'] & bit('Accompany'))
 
 

@@ -5,7 +5,7 @@ const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const S = {state: null, uid: null, sheet: null, sub: 'main', page: 'troop', cat: {}, texts: null, relOpen: false,
-  relSearch: '', inv: [], invSel: null, invFilter: 'All', rec: [], recSel: new Set(), recSource: 'group',
+  relSearch: '', inv: [], invSel: null, invFilter: 'All', rec: [], recSel: new Set(), recSource: 'new',
   recOpts: {animals: true, humans: true, bosses: true, named: false, cut: true, prisoner: false, tree: ''}, recPrev: null};
 
 // ---------- texts of the app (language add-ons, core/i18n.py): T(english, args...) gives the text in the
@@ -125,7 +125,8 @@ async function start() {
   if (r) { TX = r.texts || {}; applyStaticTexts(); }
   $('#loading').classList.add('hidden');
   if (r && r.no_game) { drawLangs(r.languages, r.language); askGame(); return; }
-  if (!r) { askGame(true); return; }
+  if (!r) { notReadable({}); return; }
+  if (r.unreadable) { drawLangs(r.languages, r.language); notReadable(r); return; }
   drawLangs(r.languages, r.language);
   S.mod = r.mod;
   fillSaves(r.saves);
@@ -133,16 +134,57 @@ async function start() {
   if (r.cleaned) toast(T('%s old backups deleted.', r.cleaned));
   if (r.addons.length) toast(T('Add-ons: %s', r.addons.join(', ')));
   S.texts = await cat('texts');
-  if (r.saves.length) await openSave(r.saves[0].path);
+  if (r.saves.length) await openSave(r.saves[0].path); else noSaves(r.save_folder);
+  if (r.missing.length && $('#modal').classList.contains('hidden')) missingTables(r);
+}
+// the game's data has no such tables (an older game, or a mod made for one): the editor works without them, and says so
+function missingTables(r) {
+  modal(T('Part of the game data is missing'), `<p>${T('The file <b>%s</b> does not have these tables: <b>%s</b>. It is probably from another version of Wartales, or from a mod made for one.', esc(r.data_pak), esc(r.missing.join(', ')))}</p>
+    <p>${T('You can use the editor, but it leaves out what depends on them, and some values, such as the wage, may differ from the game.')}</p>
+    <div class="note">${r.data_pak === 'res.pak' ? T('To fix it, update the game. Keep a copy of your save before you change it.') : T('To fix it, update the mod or take its file out of the game folder. Keep a copy of your save before you change it.')}</div>`,
+    [{label: T('Support info'), fn: async () => { await supportInfo(); return true; }}, {label: T('Close')}]);
+}
+// the game is here but its save folder is empty: say where the editor looked and the usual reasons
+function noSaves(folder) {
+  modal(T('No saves were found'), `<p>${T('The editor looked in this folder and in its <b>beta</b> folder, and there is no save there:')}</p>
+    <p class="path">${esc(folder)}</p>
+    <p>${T('The usual reasons:')}</p>
+    <ul><li>${T('Wartales is installed in more than one place, and your saves are in the other one. Press <b>Choose another folder…</b> to pick it.')}</li>
+    <li>${T('The campaign was in the <b>Ironmen</b> save mode: the game deletes that save after a Game Over.')}</li>
+    <li>${T('The campaign was not saved yet. Save it in the game, then press <b>Look again</b>.')}</li></ul>
+    <div class="note">${T('If your save is somewhere else, close this window and use <b>Open…</b> at the top.')}</div>`,
+    [{label: T('Choose another folder…'), fn: async () => !await chooseGame()},
+     {label: T('Look again'), cls: 'primary', fn: async () => {
+       const l = await api('list_saves');
+       if (!l) return true;
+       fillSaves(l.saves);
+       if (!l.saves.length) { toast(T('There is still no save there.'), true); return true; }
+       closeModal();   // first: openSave has a window of its own for a save it cannot read
+       await openSave(l.saves[0].path);
+       return true;
+     }}]);
 }
 // the folder of the game: asked when it is not found, or changed with the button (api.choose_game keeps it)
-function askGame(unreadable) {
+function askGame() {
   $('#btnBrowse').disabled = true;
-  modal(T('Where is Wartales?'), `<p>${unreadable ? T('The files of the game in this folder could not be read.')
-    : T('The editor did not find Wartales on this computer. It reads the names, pictures and rules from your own game.')}</p>
+  modal(T('Where is Wartales?'), `<p>${T('The editor did not find Wartales on this computer. It reads the names, pictures and rules from your own game.')}</p>
     <p>${T('Choose the folder where the game is installed: the one with <b>Wartales.exe</b> and <b>res.pak</b> in it.')}</p>
     <div class="note">${T('In Steam: right-click Wartales in your library, then Manage, then Browse local files. The folder that opens is the one.')}</div>`,
     [{label: T('Choose the folder…'), cls: 'primary', fn: async () => !await chooseGame()}]);
+}
+// the folder is right but a file in it cannot be read (gamedata.Unreadable): often a mod that replaces res.pak
+function notReadable(r) {
+  $('#btnBrowse').disabled = true;
+  const pak = r.unreadable, mod = pak && pak !== 'res.pak';
+  modal(T('Wartales was found, but not read'), !pak ? `<p>${T('Something went wrong while the editor was starting. Close it and open it again.')}</p>`
+    : `<p>${T('The game folder is right, but the editor could not read the file <b>%s</b> in it.', esc(pak))}</p>
+    <p>${mod ? T('This file comes from a mod. It may be damaged, or made for another version of the game: update the mod, or take the file out of the folder.')
+      : T('This usually happens when a mod replaces the <b>res.pak</b> of the game, or when that file is damaged or from another version. The editor needs the original file.')}</p>
+    ${mod ? '' : `<div class="note">${T('To get the original back, in Steam: right-click Wartales in your library, then Properties, then Installed Files, then Verify integrity of game files. This removes the mod that replaced the file. Mods that come as <b>res1.pak</b> work with the editor.')}</div>`}
+    <p class="dim">${T('Game folder: %s', esc(r.folder))}<br>${T('Details: %s', esc(r.why))}</p>`,
+    [{label: T('Support info'), fn: async () => { await supportInfo(); return true; }},
+     {label: T('Choose another folder…'), fn: async () => !await chooseGame()},
+     {label: T('Try again'), cls: 'primary', fn: () => { location.reload(); return true; }}]);
 }
 async function chooseGame() {
   const r = await api('choose_game');
@@ -151,10 +193,25 @@ async function chooseGame() {
   return true;
 }
 $('#btnGame').onclick = async () => { if (await confirmLose()) await chooseGame(); };
+// what a report of a problem needs (core/support.py), shown before it is copied
+async function supportInfo() {
+  const r = await api('support_info');
+  if (!r) return;
+  modal(T('Support info'), `<p>${T('Reporting a problem? Copy this text and paste it into your comment, along with what you were doing at the time.')}</p>
+    <pre class="support" id="supText">${esc(r.text)}</pre>
+    <p class="dim">${T('The editor leaves out folders and the names of players, units and saves. Nothing is sent: the text only goes where you paste it, so have a look at it first.')}</p>`,
+    [{label: T('Close')}, {label: T('Copy'), cls: 'primary', fn: () => {
+      const s = getSelection(); s.removeAllRanges();
+      const g = document.createRange(); g.selectNodeContents($('#supText')); s.addRange(g);
+      if (document.execCommand('copy')) toast(T('Copied.')); else toast(T('It could not be copied. The text is selected: press Ctrl+C.'), true);
+      return true;
+    }}]);
+}
+$('#btnSupport').onclick = supportInfo;
 function fillSaves(saves) {
   S.saves = saves;
-  $('#saveSel').innerHTML = `<option value="">${esc(T('Pick a save…'))}</option>` + saves.map(s =>
-    `<option value="${esc(s.path)}">${esc(s.name)} — ${new Date(s.mtime * 1000).toLocaleString()}</option>`).join('');
+  $('#saveSel').innerHTML = `<option value="">${esc(saves.length ? T('Pick a save…') : T('No saves were found'))}</option>` + saves.map(s =>
+    `<option value="${esc(s.path)}">${esc(s.name)}${s.beta ? ' (beta)' : ''} — ${new Date(s.mtime * 1000).toLocaleString()}</option>`).join('');
 }
 async function confirmLose() {
   if (!S.state || !S.state.changed) return true;
@@ -203,7 +260,8 @@ async function openSave(path, uid) {
     if (r.trace) console.error(r.trace);
     $('#saveSel').value = S.state ? S.state.file : '';
     modal(T('This save could not be opened'), `<p>${r.why ? T('<b>%s</b> could not be read: %s', esc(r.unreadable), esc(r.why)) : T('<b>%s</b> is damaged, or it is not a Wartales save.', esc(r.unreadable))}</p>
-      <p>${T('The file was not changed.')} ${r.kept ? T('The save you had open is still here, with your changes.') : T('Pick another save at the top.')}</p>`, [{label: T('Close')}]);
+      <p>${T('The file was not changed.')} ${r.kept ? T('The save you had open is still here, with your changes.') : T('Pick another save at the top.')}</p>`,
+      [{label: T('Support info'), fn: async () => { await supportInfo(); return true; }}, {label: T('Close')}]);
     return;
   }
   S.stale = S.staleAsked = false;
@@ -214,6 +272,12 @@ async function openSave(path, uid) {
   const u = r.troop.find(x => x.uid === uid) || r.troop[0];
   if (u) await selectUnit(u.uid);
   await loadInv(); await loadRec();
+  iconNote(r);
+}
+// the banner icon of the save lacked the game's pictures for the fief and the sails (api._fill_icon)
+function iconNote(r) {
+  if (r.icon_filled) modal(T('Banner icon'), `<p>${T('The game has no pictures of banner icon %s for the fief and for some sails, and without them the Throne Room stays on a black screen. The editor added them to <b>%s</b>, in the game folder. Keep that file while a save uses this icon.', r.icon_filled[0], esc(r.icon_filled[1]))}</p>`, [{label: T('Close')}]);
+  if (r.icon_lacks) modal(T('Banner icon'), `<p>${T('The game has no pictures of banner icon %s for the fief and for some sails, and the editor could not add them: %s', r.icon_lacks[0], esc(r.icon_lacks[1]))}</p><p>${T('With this icon the Throne Room stays on a black screen. Choose another one with <b>Change banner icon</b> before you go there.')}</p>`, [{label: T('Close')}]);
 }
 function setState(st) {
   S.state = st;
@@ -327,7 +391,7 @@ $('#btnSave').onclick = async () => {
     [{label: T('Cancel')}, {label: T('Save'), cls: 'primary', fn: async () => {
       await queued(async () => {  // edits still waiting go in first
         const r = await api('write');
-        if (r) { setState(r); await refreshAll(); toast(T('Saved. Backup: %s', r.backup)); } else checkStatus();
+        if (r) { setState(r); await refreshAll(); toast(T('Saved. Backup: %s', r.backup)); iconNote(r); } else checkStatus();
       });
     }}]);
 };
@@ -346,7 +410,7 @@ function backupsModal(r) {
       ${saves.length > 1 ? `<select id="bkSave"><option value="">${T('All saves')}</option>${saves.map(s => `<option>${esc(s)}</option>`).join('')}</select>` : ''}
       <span class="grow"></span><span class="dim" id="bkInfo"></span></div>
     <div class="plist" id="bkList"></div>
-    <p class="dim mnote">${T('To go back to a backup, close the game and copy the file from this folder over the save, with the save\'s name:')}<br><span class="path">${esc(r.folder)}</span></p>`,
+    <p class="dim mnote">${T('Restore puts a backup back in place of its save. The save that is there now is backed up first, so you can change your mind. The files are in this folder:')}<br><span class="path">${esc(r.folder)}</span></p>`,
     [{label: T('Close')}, {label: T('Delete selected'), cls: 'danger', fn: async () => {
       const n = picked.size;
       if (!n) { toast(T('Tick the backups to delete first.'), true); return true; }
@@ -364,8 +428,9 @@ function backupsModal(r) {
   };
   const draw = () => {
     $('#bkList').innerHTML = shown().map(x => `<label class="bkrow"><input type="checkbox" data-n="${esc(x.name)}" ${picked.has(x.name) ? 'checked' : ''}>
-      <span>${esc(new Date(x.time * 1000).toLocaleString(i18nLocale(), {dateStyle: 'medium', timeStyle: 'medium'}))}</span><span class="dim">${esc(x.save)}</span><span class="grow"></span><span class="dim">${mb(x.size)}</span></label>`).join('')
+      <span>${esc(new Date(x.time * 1000).toLocaleString(i18nLocale(), {dateStyle: 'medium', timeStyle: 'medium'}))}</span><span class="dim">${esc(x.save)}</span><span class="grow"></span><span class="dim">${mb(x.size)}</span><button class="small" data-restore="${esc(x.name)}">${T('Restore')}</button></label>`).join('')
       || `<p class="dim">${T('No backups yet.')}</p>`;
+    $$('#bkList [data-restore]').forEach(b => b.onclick = e => { e.preventDefault(); restoreModal(r.rows.find(x => x.name === b.dataset.restore), r); });
     $$('#bkList input').forEach(c => c.onchange = () => { c.checked ? picked.add(c.dataset.n) : picked.delete(c.dataset.n); info(); });
     info();
   };
@@ -378,6 +443,27 @@ function backupsModal(r) {
     if (x) { if (x.deleted) toast(x.deleted === 1 ? T('1 backup deleted.') : T('%s backups deleted.', x.deleted)); backupsModal(x); }
   };
   draw();
+}
+
+async function restoreModal(x, list) {
+  const when = new Date(x.time * 1000).toLocaleString(i18nLocale(), {dateStyle: 'medium', timeStyle: 'medium'});
+  await checkStatus();
+  modal(T('Restore a backup'), `<p>${T('<b>%s</b> goes back to how it was on <b>%s</b>. What you played or changed after that is no longer in the save.', esc(x.save), esc(when))}</p>
+    <p>${T('The save that is there now is copied to the backups first.')}</p>
+    ${S.state && S.state.changed ? `<div class="note red">${T('The changes you made here and did not save will be lost if this save is the one open.')}</div>` : ''}
+    ${S.gameOpen ? `<div class="note red">${T('Wartales is open. Close the game first.')}</div>` : ''}`,
+    [{label: T('Back'), fn: () => { backupsModal(list); return true; }}, {label: T('Restore'), cls: 'primary', fn: async () => {
+      const uid = S.uid;
+      let r;
+      await queued(async () => { r = await api('backup_restore', x.name); });
+      if (!r) return true;
+      closeModal();
+      const l = await api('list_saves');
+      if (l) fillSaves(l.saves);
+      if (r.mine) await openSave(r.path, uid); else $('#saveSel').value = S.state.file;
+      toast(T('%s is back as it was on %s.', r.save, when));
+      return true;
+    }}]);
 }
 
 // ---------- pages
@@ -397,10 +483,12 @@ $$('.subtabs button').forEach(b => b.onclick = () => {
 // ---------- troop list portraits: humans of the troop get their head drawn by ui/preview3d.js, one at a time in the
 // background (the letter / class icon shows meanwhile), kept on disk by the core (portrait_get / portrait_put)
 const portraits = {}; let portraitQ = Promise.resolve();
-const PORTRAIT_VER = 'p3';   // bump when the portrait look changes: older files are then left unused
+const PORTRAIT_VER = 'p8';   // bump when the portrait look changes: older files are then left unused
 const lookKey = l => l.horse ? [PORTRAIT_VER + 'h', l.coatColor, l.coatPattern, l.patternColor, l.faceMark, l.legMark].join('_')
   : l.pony ? [PORTRAIT_VER + 'p', l.tex].join('_')
-  : [PORTRAIT_VER, l.woman ? 1 : 0, l.face, l.hair, l.beard, l.skinColor >>> 0, l.hairColor >>> 0].join('_');
+  : [PORTRAIT_VER, l.woman ? 1 : 0, l.face, l.hair, l.beard, l.skinColor >>> 0, l.hairColor >>> 0,
+    // the mark's colour counts only while there is a mark
+    ...(l.tattoo || l.warpaint ? [l.tattoo, l.tattoo ? l.tattooColor >>> 0 : 0, l.warpaint, l.warpaint ? l.warpaintColor >>> 0 : 0] : [])].join('_');
 function lookFromKey(k) {
   const v = k.split('_');
   if (v[0].endsWith('h')) {
@@ -408,8 +496,9 @@ function lookFromKey(k) {
     return {horse: 1, coatColor, coatPattern, patternColor, faceMark, legMark: legMark || 0};
   }
   if (v[0].endsWith('p')) return {pony: 1, tex: +v[1]};
-  const [w, face, hair, beard, sc, hc] = v.slice(1).map(Number);
-  return {woman: !!w, face, hair, beard, skinColor: sc | 0, hairColor: hc | 0};
+  const [w, face, hair, beard, sc, hc, tattoo = 0, tc = 0, warpaint = 0, wc = 0] = v.slice(1).map(Number);
+  return {woman: !!w, face, hair, beard, skinColor: sc | 0, hairColor: hc | 0,
+    tattoo, tattooColor: tc | 0, warpaint, warpaintColor: wc | 0};
 }
 // the unit's portrait (same cache as the troop list) or its class icon / initial
 function headPortraitHtml(u, cls) {
@@ -463,7 +552,10 @@ function drawTroop() {
     ${ico(u.icon || 'class:' + u.kind, '', (u.name || '?')[0])}<div><div class="n">${esc(u.name)}</div><div class="c">${esc(u.class_name)} · ${T('level %s', u.level ?? '?')}
     ${u.prisoner ? `<span class="badge prisoner">${T('Prisoner')}</span>` : ''}${u.werewolf ? `<span class="badge werewolf">${esc(S.state.werewolf_name)}</span>` : ''}${u.reserve ? `<span class="badge">${T('Reserve')}</span>` : ''}${u.out ? `<span class="badge">${T('Out of battles')}</span>` : ''}
     ${out ? (u.source === 'dead' ? `<span class="badge dead">${T('Dead')}</span>` : `<span class="badge">${T('At the estate')}</span>`) : ''}</div></div></div>`;
-  let h = S.state ? `<button id="btnShowAll" class="small showall${S.showAll ? ' on' : ''}">${S.showAll ? T('Hide units out of the troop') : T('Show all units')}</button>` : '';
+  const pl = S.state ? S.state.players : [];
+  let h = pl.length ? `<label class="plsel" title="${esc(T('This is a multiplayer save. Each player has their own units and inventory; Krowns, Influence, Happiness and Valour Points are shared.'))}">${T('Player')}
+    <select id="selPlayer">${pl.map(p => `<option value="${p.uid}" ${p.uid === S.state.player ? 'selected' : ''}>${esc(p.name)} (${p.units})</option>`).join('')}</select></label>` : '';
+  h += S.state ? `<button id="btnShowAll" class="small showall${S.showAll ? ' on' : ''}">${S.showAll ? T('Hide units out of the troop') : T('Show all units')}</button>` : '';
   h += t.map(u => card(u, false)).join('');
   if (S.state && S.showAll) {
     const o = S.outside || [];
@@ -471,12 +563,61 @@ function drawTroop() {
       : `<div class="dim outnone">${T('No dead units in the Graveyard and nobody left at the estate.')}</div>`);
   }
   $('#troopList').innerHTML = h;
-  $$('#troopList .card[data-uid]').forEach(c => c.onclick = () => selectUnit(+c.dataset.uid));
+  $$('#troopList .card[data-uid]').forEach(c => {
+    c.onclick = () => { if (!S.dragged) selectUnit(+c.dataset.uid); };
+    if (S.state.can_order && t.length > 1) {
+      c.title = T('Drag to change the order of the units, as in the game.');
+      c.onpointerdown = e => dragUnit(e, c);
+    }
+  });
   $$('#troopList .card[data-out]').forEach(c => c.onclick = () => outsideCard(+c.dataset.out));
+  if ($('#selPlayer')) $('#selPlayer').onchange = e => { const id = +e.target.value; queued(async () => { S.invSel = null; const r = await api('set_player', id); if (r) { S.uid = (r.troop[0] || {}).uid || null; await afterEdit(r); } }); };
   const b = $('#btnShowAll');
   if (b) b.onclick = async () => { S.showAll = !S.showAll; if (S.showAll) await loadOutside(); else drawTroop(); };
   fillIcons($('#troopList'));
   fillPortraits();
+}
+// drag a unit up or down the list: the order the game shows (core/order.py). A line marks where it will go.
+function dragUnit(e, card) {
+  if (e.button !== 0 || e.pointerType === 'touch') return;   // a finger scrolls the list
+  const box = $('#troopList'), uid = +card.dataset.uid, y0 = e.clientY;
+  let on = false, before = uid, y = y0, timer = 0;
+  const cards = () => $$('#troopList .card[data-uid]');
+  S.dragged = false;
+  const mark = () => {
+    const l = [...cards()], next = l.find(c => { const r = c.getBoundingClientRect(); return y < r.top + r.height / 2; });
+    before = next ? +next.dataset.uid : null;
+    l.forEach(c => c.classList.toggle('dropbefore', c === next));
+    l[l.length - 1].classList.toggle('dropafter', !next);
+  };
+  const move = ev => {
+    y = ev.clientY;
+    if (!on) {
+      if (Math.abs(y - y0) < 6) return;
+      on = S.dragged = true;
+      card.setPointerCapture(e.pointerId);
+      card.classList.add('dragging'); box.classList.add('sorting');
+      timer = setInterval(() => {   // near the edges the list scrolls
+        const r = box.getBoundingClientRect(), d = y < r.top + 36 ? -10 : y > r.bottom - 36 ? 10 : 0;
+        if (d) { box.scrollTop += d; mark(); }
+      }, 30);
+    }
+    mark();
+  };
+  const end = async ev => {
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', end); window.removeEventListener('pointercancel', end);
+    clearInterval(timer);
+    if (!on) return;
+    card.classList.remove('dragging'); box.classList.remove('sorting');
+    cards().forEach(c => c.classList.remove('dropbefore', 'dropafter'));
+    setTimeout(() => { S.dragged = false; });   // the click that follows the release does not pick the unit
+    if (ev.type === 'pointercancel') return;
+    const l = S.state.troop.map(u => u.uid), i = l.indexOf(uid);
+    if (before !== uid && before !== (i + 1 < l.length ? l[i + 1] : null)) await doEdit('move_unit', [uid, before]);
+  };
+  window.addEventListener('pointermove', move);   // a quick drag leaves the card before its first move
+  window.addEventListener('pointerup', end); window.addEventListener('pointercancel', end);
 }
 async function loadOutside() {
   const r = S.state ? await api('outside') : null;
@@ -520,7 +661,7 @@ async function reloadSheet() {
   $('#subWerewolf').classList.toggle('hidden', !r.werewolf_tab);
   $('#subWerewolf').textContent = r.werewolf_name || 'Lycanthrope';
   if (!r.werewolf_tab && S.sub === 'werewolf') $('.subtabs button[data-sub="main"]').click();
-  await drawMain(); await drawTraits(); await drawClass(); drawHorseman(); drawWerewolf();
+  await drawMain(); await drawTraits(); await drawClass(); drawGear(); drawHorseman(); drawWerewolf();
 }
 
 const stepper = (val, id, label = null) => `<span class="stepper"><button data-step="${id}" data-d="-1">−</button><span>${esc(label ?? val)}</span><button data-step="${id}" data-d="1">+</button></span>`;
@@ -534,17 +675,21 @@ function appearanceHtml(u) {
   if (!a) return '';
   if (S.apOpen !== u.uid) return '';
   const head = `<h2>${T('Appearance')}</h2>`;
-  if (a.kind === 'horse' || a.kind === 'pony') return head + animalAppearanceHtml(a);
+  return head + (a.kind === 'horse' || a.kind === 'pony' ? animalAppearanceHtml(a) : humanAppearanceHtml(a));
+}
+// the barber's choices, for a unit of the troop and for the one being made in Recruit
+function humanAppearanceHtml(a, host = 'headPreview', under = '') {
   const o = a.options;
   const step = (key, list, label) => {
     const i = list.indexOf(a[key]);
     return `<span class="stepper"><button class="small" data-ap="${key}" data-dir="-1" ${list.length < 2 ? 'disabled' : ''} aria-label="${esc(T('Previous'))}">‹</button>
       <b style="display:inline-block;min-width:92px;text-align:center">${label}</b>
       <button class="small" data-ap="${key}" data-dir="1" ${list.length < 2 ? 'disabled' : ''} aria-label="${esc(T('Next'))}">›</button>
-      <span class="dim" style="font-size:12px">${i >= 0 ? T('%s of %s', i + 1, list.length) : T('not a barber choice')}</span></span>`;
+      <span class="dim" style="font-size:12px">${key === 'tattoo' || key === 'warpaint' ? (a[key] ? T('%s of %s', a[key], list.length - 1) : '')
+        : i >= 0 ? T('%s of %s', i + 1, list.length) : T('not a barber choice')}</span></span>`;
   };
-  const sw = (key, list) => `<span class="swatches">${list.map(c => `<button class="swatch${c === a[key] ? ' on' : ''}" data-apc="${key}" data-v="${c}" style="background:${argbCss(c)}" title="${argbCss(c)}" aria-label="${esc(T('Colour %s', argbCss(c)))}"></button>`).join('')}</span>`;
-  return `${head}<div class="appearance-wrap"><table class="attrs appearance">
+  const sw = (key, list, off) => `<span class="swatches">${list.map(c => `<button class="swatch${c === a[key] && !off ? ' on' : ''}" ${off ? 'disabled' : ''} data-apc="${key}" data-v="${c}" style="background:${argbCss(c)}" title="${argbCss(c)}" aria-label="${esc(T('Colour %s', argbCss(c)))}"></button>`).join('')}</span>`;
+  return `<div class="appearance-wrap"><table class="attrs appearance">
     <tr><td>${T('Sex')}</td><td><button class="small${a.woman ? '' : ' on'}" data-sex="0">${T('Man')}</button> <button class="small${a.woman ? ' on' : ''}" data-sex="1">${T('Woman')}</button></td></tr>
     ${(a.sets || []).length > 1 ? `<tr><td>${T('Face set')}</td><td>${a.sets.map(s => `<button class="small${s.id === a.set ? ' on' : ''}" data-apset="${s.id}" ${s.available ? '' : 'disabled'}>${esc(s.name)}</button>`).join(' ')}</td></tr>` : ''}
     <tr><td>${T('Face')}</td><td>${step('face', o.faces, T('Face %s', a.face + 1))}</td></tr>
@@ -552,11 +697,15 @@ function appearanceHtml(u) {
     <tr><td>${T('Hair')}</td><td>${step('hair', o.hairs, a.hair < 0 ? T('No hair') : T('Hair %s', a.hair + 1))}</td></tr>
     <tr><td>${T('Hair colour')}</td><td>${sw('hairColor', o.hair_colors)}</td></tr>
     <tr><td>${T('Facial Hair')}</td><td>${a.woman ? `<span class="dim">${T('Women have no beard.')}</span>` : step('beard', o.beards, a.beard < 0 ? T('No beard') : T('Beard %s', a.beard + 1))}</td></tr>
-  </table><div id="headPreview" class="headpreview" title="${esc(T('Drag to turn, wheel to zoom'))}"></div></div>
-  <p class="dim" style="font-size:12px">${T("The same choices as the game's barber (Barber Kit): faces from the unit's face set, hairstyles and colours from its skin palette. Changing sex removes the beard, as the barber does. Face set: the faces, hairstyles and skin colours of each origin only fit together (Belerion has its own); changing it works like the character customisation at the start of a new game, which the barber cannot do. The 3D preview uses the game's own models; light and colours are close to the game but not exact.")}</p>`;
+    <tr><td>${T('Tattoo')}</td><td>${step('tattoo', o.tattoos, a.tattoo ? T('Tattoo %s', a.tattoo) : T('No tattoo'))}</td></tr>
+    <tr><td>${T('Tattoo colour')}</td><td>${sw('tattooColor', o.mark_colors, !a.tattoo)}</td></tr>
+    <tr><td>${T('War paint')}</td><td>${step('warpaint', o.warpaints, a.warpaint ? T('War paint %s', a.warpaint) : T('No war paint'))}</td></tr>
+    <tr><td>${T('War paint colour')}</td><td>${sw('warpaintColor', o.mark_colors, !a.warpaint)}</td></tr>
+  </table><div class="pvcol"><div id="${host}" class="headpreview" title="${esc(T('Drag to turn, wheel to zoom'))}"></div>${under}</div></div>
+  <p class="dim" style="font-size:12px">${T("The same choices as the game's barber (Barber Kit): faces from the unit's face set, hairstyles and colours from its skin palette. Changing sex removes the beard, as the barber does. Face set: the faces, hairstyles and skin colours of each origin only fit together (Belerion has its own); changing it works like the character customisation at the start of a new game, which the barber cannot do. Tattoo and war paint go on the head only; the game has no tattoos for the body. The 3D preview uses the game's own models, textures and colour rules; the light is close to the game but not exact.")}</p>`;
 }
 // war horses and ponies: the coat choices the game itself makes (core/ops.py horse_options)
-function animalAppearanceHtml(a) {
+function animalAppearanceHtml(a, host = 'headPreview', beside = false) {   // beside: the text under the options, next to the picture
   const o = a.options;
   const step = (key, list, label) => {
     const i = list.indexOf(a[key]);
@@ -566,21 +715,37 @@ function animalAppearanceHtml(a) {
       <span class="dim" style="font-size:12px">${i >= 0 ? T('%s of %s', i + 1, list.length) : ''}</span></span>`;
   };
   const mark = (v, what) => v ? T(what, v) : T('None');
-  const preview = `<div id="headPreview" class="headpreview animal" title="${esc(T('Drag to turn, wheel to zoom'))}"></div>`;
+  const preview = `<div id="${host}" class="headpreview animal" title="${esc(T('Drag to turn, wheel to zoom'))}"></div>`;
   const unset = a.unset ? `<p class="dim" style="font-size:12px">${a.kind === 'pony' ? T('No coat chosen yet: the game picks one the first time it shows this pony (its class was changed). Pick one here to choose it yourself.') : T('No coat chosen yet: the game picks one the first time it shows this horse (its class was changed). Pick one here to choose it yourself.')}</p>` : '';
   const pv = a.unset ? '' : preview;
-  if (a.kind === 'pony') return `${unset}<div class="appearance-wrap"><table class="attrs appearance">
-      <tr><td>${T('Coat')}</td><td>${step('tex', o.coats, a.unset ? T('Not chosen') : T('Coat %s', a.tex + 1))}</td></tr></table>${pv}</div>
-    <p class="dim" style="font-size:12px">${T("The pony coats of the game (its 11 textures). The 3D preview uses the game's own model; light and colours are close to the game but not exact.")}</p>`;
+  const wrap = (table, text) => { const p = `<p class="dim" style="font-size:12px">${text}</p>`;
+    return `${unset}<div class="appearance-wrap">${beside ? `<div class="apopts">${table}${p}</div>${pv}</div>` : `${table}${pv}</div>${p}`}`; };
+  if (a.kind === 'pony') return wrap(`<table class="attrs appearance">
+      <tr><td>${T('Coat')}</td><td>${step('tex', o.coats, a.unset ? T('Not chosen') : T('Coat %s', a.tex + 1))}</td></tr></table>`,
+    T("The pony coats of the game (its 11 textures). The 3D preview uses the game's own model and textures; the light is close to the game but not exact."));
   const pinto = a.coatPattern > 0;
-  return `${unset}<div class="appearance-wrap"><table class="attrs appearance">
+  return wrap(`<table class="attrs appearance">
       <tr><td>${T('Coat')}</td><td>${a.unset ? step('coatColor', o.coats, T('Not chosen')) : pinto ? `<b>${T('Coat %s', a.coatColor)}</b> <span class="dim" style="font-size:12px">${T('fixed by the pinto pattern')}</span>` : step('coatColor', o.coats, T('Coat %s', a.coatColor))}</td></tr>
       <tr><td>${T('Pinto pattern')}</td><td>${step('coatPattern', o.patterns, mark(a.coatPattern, N('Pattern %s')))}</td></tr>
       ${pinto ? `<tr><td>${T('Pattern colour')}</td><td>${step('patternColor', o.pattern_colors, T('Coat %s', a.patternColor))}</td></tr>` : ''}
       <tr><td>${T('Face mark')}</td><td>${step('faceMark', o.face_marks, mark(a.faceMark, N('Mark %s')))}</td></tr>
       <tr><td>${T('Leg marks')}</td><td>${step('legMark', o.leg_marks, mark(a.legMark, N('Marks %s')))}</td></tr>
-    </table>${pv}</div>
-    <p class="dim" style="font-size:12px">${T("The game's own rules: coats 1–12 (coat 13 is a special one the game never rolls, kept only if the horse already has it); a pinto keeps the base coat of its pattern and gets a second coat for the patches; white marks on the face and legs, or none. The 3D preview mixes the game's own textures close to its shader, not exactly.")}</p>`;
+    </table>`,
+    T("The game's own rules: coats 1–12 (coat 13 is a special one the game never rolls, kept only if the horse already has it); a pinto keeps the base coat of its pattern and gets a second coat for the patches; white marks on the face and legs, or none. The 3D preview mixes the game's own textures close to its shader, not exactly."));
+}
+
+const animalLook = a => a.kind === 'pony' ? {pony: 1, tex: a.tex} : {horse: 1, coatColor: a.coatColor, coatPattern: a.coatPattern,
+  patternColor: a.patternColor, faceMark: a.faceMark, legMark: a.legMark};
+// draws the coat in its preview box and calls pick(field, value) when a ‹ › button changes it
+function animalWire(a, root, host, pick) {
+  const draw = () => { const el = $('#' + host); if (el && !a.unset && window.HeadPreview) window.HeadPreview.show(el, animalLook(a)); };
+  if (window.HeadPreview) draw(); else addEventListener('headpreviewready', draw, {once: true});
+  const lists = {tex: a.options.coats, coatColor: a.options.coats, coatPattern: a.options.patterns,
+    patternColor: a.options.pattern_colors, faceMark: a.options.face_marks, legMark: a.options.leg_marks};
+  $$(root + ' [data-aps]').forEach(b => b.onclick = () => {
+    const k = b.dataset.aps, l = lists[k], i = l.indexOf(a[k]);
+    pick(k, l[((i < 0 ? 0 : i + +b.dataset.dir) + l.length) % l.length]);
+  });
 }
 
 function appearanceWire(u) {
@@ -591,45 +756,51 @@ function appearanceWire(u) {
   $('#btnApEdit').onclick = async () => { S.apOpen = S.apOpen === u.uid ? null : u.uid; await drawMain(); if (S.apOpen) $('#apPanel').scrollIntoView({behavior: 'smooth', block: 'start'}); };
   if (S.apOpen !== u.uid) return;
   if (a.kind === 'horse' || a.kind === 'pony') {
-    const look = a.kind === 'pony' ? {pony: 1, tex: a.tex} : {horse: 1, coatColor: a.coatColor, coatPattern: a.coatPattern,
-      patternColor: a.patternColor, faceMark: a.faceMark, legMark: a.legMark};
-    const draw = () => { const el = $('#headPreview'); if (el && !a.unset && window.HeadPreview) window.HeadPreview.show(el, look); };
-    if (window.HeadPreview) draw(); else addEventListener('headpreviewready', draw, {once: true});
-    const lists = {tex: a.options.coats, coatColor: a.options.coats, coatPattern: a.options.patterns,
-      patternColor: a.options.pattern_colors, faceMark: a.options.face_marks, legMark: a.options.leg_marks};
-    $$('#sub-main [data-aps]').forEach(b => b.onclick = () => {
-      const k = b.dataset.aps, l = lists[k], i = l.indexOf(a[k]);
-      const v = l[((i < 0 ? 0 : i + +b.dataset.dir) + l.length) % l.length];
+    animalWire(a, '#sub-main', 'headPreview', (k, v) => {
       if (a.kind === 'pony') doEdit('set_pony_look', [u.uid, v]); else doEdit('set_horse_look', [u.uid, {[k]: v}]);
     });
     return;
   }
-  const look = {woman: a.woman, face: a.face, hair: a.hair, beard: a.beard, skinColor: a.skinColor, hairColor: a.hairColor};
-  const draw = () => { const el = $('#headPreview'); if (el && window.HeadPreview) window.HeadPreview.show(el, look); };
+  humanWire(a, '#sub-main', 'headPreview', c => doEdit('set_appearance', [u.uid, c]));
+}
+// draws the head in its preview box and calls pick({field: value}) when a choice changes
+function humanWire(a, root, host, pick) {
+  const look = {woman: a.woman, face: a.face, hair: a.hair, beard: a.beard, skinColor: a.skinColor, hairColor: a.hairColor,
+    tattoo: a.tattoo, tattooColor: a.tattooColor, warpaint: a.warpaint, warpaintColor: a.warpaintColor};
+  const draw = () => { const el = $('#' + host); if (el && window.HeadPreview) window.HeadPreview.show(el, look); };
   if (window.HeadPreview) draw(); else addEventListener('headpreviewready', draw, {once: true});
-  const lists = {face: a.options.faces, hair: a.options.hairs, beard: a.options.beards};
-  $$('#sub-main [data-ap]').forEach(b => b.onclick = () => {
+  const lists = {face: a.options.faces, hair: a.options.hairs, beard: a.options.beards,
+    tattoo: a.options.tattoos, warpaint: a.options.warpaints};
+  $$(root + ' [data-ap]').forEach(b => b.onclick = () => {
     const k = b.dataset.ap, l = lists[k], i = l.indexOf(a[k]);
-    const v = l[((i < 0 ? 0 : i + +b.dataset.dir) + l.length) % l.length];
-    doEdit('set_appearance', [u.uid, {[k]: v}]);
+    pick({[k]: l[((i < 0 ? 0 : i + +b.dataset.dir) + l.length) % l.length]});
   });
-  $$('#sub-main [data-apset]').forEach(b => b.onclick = () => { if (+b.dataset.apset !== a.set) doEdit('set_appearance', [u.uid, {set: +b.dataset.apset}]); });
-  $$('#sub-main [data-apc]').forEach(b => b.onclick = () => doEdit('set_appearance', [u.uid, {[b.dataset.apc]: +b.dataset.v}]));
-  $$('#sub-main [data-sex]').forEach(b => b.onclick = () => {
-    const w = b.dataset.sex === '1';
-    if (w !== a.woman) doEdit('set_appearance', [u.uid, {woman: w}]);
-  });
+  $$(root + ' [data-apset]').forEach(b => b.onclick = () => { if (+b.dataset.apset !== a.set) pick({set: +b.dataset.apset}); });
+  $$(root + ' [data-apc]').forEach(b => b.onclick = () => pick({[b.dataset.apc]: +b.dataset.v}));
+  $$(root + ' [data-sex]').forEach(b => b.onclick = () => { const w = b.dataset.sex === '1'; if (w !== a.woman) pick({woman: w}); });
 }
 
+// the exact faction, and how the game shows it under the class (core/origin.py)
+function originHtml(o) {
+  if (!o) return '';
+  const cur = o.name;   // same row as Title and Rank (user 2026-12-27)
+  return `<div class="row"><span>${T('Origin')}</span><span class="${cur ? 'gold' : 'dim'}">${cur ? esc(cur) : T('none held')}</span>
+    <button id="btnOrigin"${o.why ? ' disabled' : ''}>${cur ? T('Change origin') : T('Add origin')}</button></div>
+    <p class="dim mnote">${cur && !o.shown ? T('The game does not show this faction in the character sheet.')
+      : cur && o.shown !== cur ? T('The game shows it as %s.', esc(o.shown))
+      : o.why ? '' : T('The faction the game shows under the class. Changing the class does not change it.')}${o.why ? ' ' + esc(o.why[0].toUpperCase() + o.why.slice(1)) + '.' : ''}</p>`;
+}
 async function drawMain() {
   const u = S.sheet, prof = await cat('professions');
   const names = u.level_names.length ? u.level_names : ['0', '1', '2', '3', '4', '5'];
   const lvName = l => names[Math.max(0, Math.min(names.length - 1, l ?? 0))];
   // three columns of panels (user 2026-12-20, proposal "Main em três colunas"): who the unit is | combat numbers |
   // looks and life in the troop. The appearance editor and the relationship list open in a full-width panel below.
-  const col1 = `<div class="ipanel"><h2>${T('Identity')}</h2><div class="row"><input id="inName" value="${esc(u.name)}" maxlength="40"><button id="btnRename">${T('Rename')}</button></div>
-  ${u.prisoner && !u.title ? '' : `<div class="row" style="margin-top:8px">${T('Title')} <span id="titleName" class="${u.title ? 'gold' : 'dim'}">${u.title ? esc(u.title_name || u.title) + moddedMark(u.title_modded, 'title') : T('none')}</span>
-    ${u.title ? `<button id="btnTitleOff" class="small">${T('Remove title')}</button>` : `<button id="btnTitle" class="small">${T('Add title')}</button>`}</div>`}</div>
+  const col1 = `<div class="ipanel"><h2>${T('Identity')}</h2><div class="idgrid"><div class="row"><input id="inName" value="${esc(u.name)}" maxlength="40"><button id="btnRename">${T('Rename')}</button></div>
+  ${u.prisoner && !u.title ? '' : `<div class="row"><span>${T('Title')}</span><span id="titleName" class="${u.title ? 'gold' : 'dim'}">${u.title ? esc(u.title_name || u.title) + moddedMark(u.title_modded, 'title') : T('none')}</span>
+    ${u.title ? `<button id="btnTitleOff">${T('Remove title')}</button>` : `<button id="btnTitle">${T('Add title')}</button>`}</div>`}
+  ${u.prisoner && !u.rank ? '' : `<div class="row"><span>${T('Rank')}</span><span id="rankName" class="${u.rank ? 'gold' : 'dim'}">${u.rank ? esc(u.rank_name) + moddedMark(u.rank_modded, 'rank') : T('none held')}</span>
+    ${u.rank ? `<button id="btnRankOff">${T('Remove rank')}</button>` : `<button id="btnRank">${T('Add rank')}</button>`}</div>`}${originHtml(u.origin)}</div></div>
   <div class="ipanel"><h2>${T('Level')}</h2><div class="krow lvrow"><span>${T('Level')}</span>${stepper(u.level, 'level')}<span class="dim">${T('XP %s', u.xp ?? 0)}</span></div>
     <div class="krow lvrow"><span>${T('Attribute points')}</span>${stepper(u.apt, 'apt')}<span class="dim">${T('%s spent', u.used_apt)}</span></div></div>
   ${u.prisoner ? `<div class="ipanel">${trustHtml(u)}</div>` : !u.animal && u.base_salary != null ? `<div class="ipanel"><h2>${T('Wages')}</h2><div class="krow"><span>${T('Base salary')}</span><input id="inSalary" type="number" min="0" max="999" value="${u.base_salary}" style="width:80px"><button id="btnSalary">${T('Set')}</button></div>
@@ -638,8 +809,10 @@ async function drawMain() {
   ${u.wage.extras.length ? `<p class="dim mnote">${T('So this unit is paid even with a base salary of 0.')}</p>` : ''}
   <p class="dim mnote">${T('Base salary: rolled once on recruitment (14–19). The daily wage is this × the difficulty factor, plus level² ÷ a difficulty divisor and the rank, then the trait percentages. Banner Resolutions are not counted.')} ${u.wage.extras.length ? '' : T('With a base salary of 0 the unit costs nothing.')}</p></div>` : ''}`;
   const col2 = `<div class="ipanel"><h2>${T('Attributes')}</h2><table class="attrs"><tr class="dim"><td></td><td>${T('Class base')}</td><td>${T('Added')}</td><td class="tot">${T('Total')}</td></tr>
-  ${u.attrs.map(a => `<tr><td>${esc(a.name)}</td><td class="dim">${a.base ?? '—'}</td><td>${stepper(a.added, 'attr:' + a.id, (a.added > 0 ? '+' : '') + a.added)}</td><td class="tot">${a.base == null ? '—' : a.base + a.added}</td></tr>`).join('')}</table>
-  <p class="dim mnote">${T('Added = what level-ups put on top of the class base (the game adds 2 per point spent).')}</p></div>
+  ${u.attrs.map(a => `<tr><td>${esc(a.name)}</td><td class="dim">${a.base ?? '—'}${a.rolled ? (a.rolled > 0 ? ' + ' : ' − ') + Math.abs(a.rolled) : ''}</td><td>${stepper(a.added, 'attr:' + a.id, (a.added > 0 ? '+' : '') + a.added)}</td><td class="tot">${a.base == null ? '—' : a.base + a.rolled + a.added}</td></tr>`).join('')}</table>
+  <p class="dim mnote">${T('Added = what level-ups put on top of the class base (the game adds 2 per point spent).')}</p>
+  ${u.attrs.filter(a => a.rolled).map(a => `<p class="dim mnote">${T('%s: the second number is the roll that comes with the unit.', esc(a.name))}</p>`).join('')}
+  <div class="row" style="margin-top:10px"><button id="btnWill" title="${esc(T('Draws a new Willpower roll, 1 to %s up or down, as the game does for units offered for hire.', u.will_max))}">${T('Willpower reroll')}</button></div></div>
   ${u.animal ? '' : `<div class="ipanel"><h2>${T('Profession')}</h2><div class="row"><select id="selProf"><option value="">${T('None')}</option>
       ${prof.map(p => `<option value="${esc(p.id)}" ${p.id === u.profession ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
       ${u.profession ? stepper(u.profession_level, 'prof', lvName(u.profession_level)) : ''}</div></div>`}`;
@@ -647,6 +820,10 @@ async function drawMain() {
   const col3 = `${u.appearance ? `<div class="ipanel"><h2>${T('Appearance')}</h2><div class="row">${headPortraitHtml(u, 'apthumb')}<button id="btnApEdit" class="${apOpen ? 'on' : ''}">${apOpen ? T('Hide appearance') : T('Edit appearance')}</button></div></div>` : ''}
   <div class="ipanel"><h2>${T('Status')}</h2><div class="chips">${u.status.map(s => `<span class="chip" data-status="${esc(s.id)}" title="${esc(s.desc)}">${ico(s.icon)}${esc(s.name)}${moddedMark(s.modded, 'status')}${s.kept ? '' : `<span class="x" data-rmstatus="${esc(s.id)}">×</span>`}</span>`).join('')}
     <button class="small" id="btnAddStatus">${T('+ Add status')}</button></div></div>
+  ${u.werewolf_can ? `<div class="ipanel"><h2>${T('Lycanthropy')}</h2><div class="row"><button id="btnLycan" ${u.werewolf_can.why ? 'disabled' : ''}>${T('Turn into a %s…', esc(u.werewolf_can.forms[0].name))}</button>
+    ${u.werewolf_can.why ? `<span class="dim">${esc(u.werewolf_can.why[0].toUpperCase() + u.werewolf_can.why.slice(1))}.</span>` : ''}</div></div>` : ''}
+  ${u.horseman_can ? `<div class="ipanel"><h2>${esc(u.horseman_can.name)}</h2><div class="row"><button id="btnHorse" ${u.horseman_can.why ? 'disabled' : ''}>${T('Add %s class', esc(u.horseman_can.name))}</button>
+    ${u.horseman_can.why ? `<span class="dim">${esc(u.horseman_can.why[0].toUpperCase() + u.horseman_can.why.slice(1))}.</span>` : ''}</div></div>` : ''}
   <div class="ipanel"><h2>${T('Relationships')}</h2><button id="btnRel" class="${S.relOpen ? 'on' : ''}">${S.relOpen ? T('Hide relationships') : T('Relationship')}</button></div>
   ${u.out ? `<div class="ipanel"><h2>${T('Battles')}</h2><div class="row"><button id="btnOut" ${u.out.why ? 'disabled' : ''}>${u.out.on ? T('Let this unit fight again') : T('Keep out of battles')}</button>
     ${u.out.why ? `<span class="dim">${esc(u.out.why[0].toUpperCase() + u.out.why.slice(1))}.</span>` : u.out.on ? `<span class="gold">${T('This unit stays out of battles.')}</span>` : ''}</div>
@@ -666,8 +843,27 @@ async function drawMain() {
       await doEdit('dismiss', [u.uid]);
       if (!S.state.troop.some(x => x.uid === u.uid)) toast(T('%s left the troop. Save to make it permanent.', u.name));
     }}]);
+  if ($('#btnLycan')) $('#btnLycan').onclick = () => {
+    const w = u.werewolf_can, name = id => esc((u.lycan_traits || {})[id] || id);
+    modal(T('Turn %s into a %s', u.name, w.forms[0].name), `<p>${T('Choose the form. In the game it is drawn by chance: 70% the first, 30% the second.')}</p>
+      <div class="lyforms">${w.forms.map((f, n) => `<label><input type="radio" name="lyForm" value="${esc(f.id)}" ${n ? '' : 'checked'}> ${ico(f.icon)} ${esc(f.name)}</label>`).join('')}</div>
+      <p>${T('As in the game, the unit gets the traits <b>%s</b> and <b>%s</b>, and loses <b>%s</b> if it has it.', name('Werewolf'), name('Carnivorous'), name('Vegetarian'))}</p>
+      <p class="dim">${T('The mutations are chosen afterwards, in the tab that appears on this unit. It can be cured there too.')}</p>`,
+      [{label: T('Cancel')}, {label: T('Turn'), cls: 'primary', fn: () => { doEdit('make_werewolf', [u.uid, $('#mBody input[name=lyForm]:checked').value]); }}]);
+  };
+  if ($('#btnHorse')) $('#btnHorse').onclick = () => {
+    const c = u.horseman_can;
+    modal(T('Make %s a %s', u.name, c.name), `<p>${T('The same as reading the <b>%s</b>: the unit gets the %s class on top of its own.', esc(c.book), esc(c.name))}</p>
+      ${c.lance ? `<p>${T('It also gets its first lance: <b>%s</b>.', esc(c.lance))}</p>` : ''}
+      <p class="dim">${T('The skills are chosen afterwards, in the tab that appears on this unit. The horse is chosen in the game.')}</p>`,
+      [{label: T('Cancel')}, {label: T('Confirm'), cls: 'primary', fn: () => { doEdit('make_horseman', [u.uid]); }}]);
+  };
   $('#btnRename').onclick = () => doEdit('rename', [u.uid, $('#inName').value]);
   appearanceWire(u);
+  $('#btnWill').onclick = () => {
+    const now = (u.attrs.find(a => a.id === 'Willpower') || {}).rolled;
+    doEdit('set_will_roll', [u.uid, otherRoll(now, u.will_max)]);
+  };
   if ($('#btnSalary')) $('#btnSalary').onclick = () => {
     const v = $('#inSalary').value.trim();
     if (v === '') return toast(T('Type a base salary first (0 to 999).'), true);
@@ -688,6 +884,19 @@ async function drawMain() {
   if ($('#btnTitleOff')) $('#btnTitleOff').onclick = () => modal(T('Remove title'),
     `<p>${T('%s loses <b>%s</b>.', esc(u.name), esc(u.title_name || u.title))}</p><p class="dim">${T('Its counter goes back to 0 (now %s), so the game does not give it back at the next count.', u.title_count)}</p>`,
     [{label: T('Cancel')}, {label: T('Remove title'), cls: 'primary', fn: () => { closeModal(); doEdit('set_title', [u.uid, null]); return true; }}]);
+  if ($('#btnRank')) $('#btnRank').onclick = async () => {
+    const full = x => x.max >= 0 && (u.rank_holders[x.id] || []).length >= x.max;
+    const rows = (await cat('ranks')).map(x => ({...x, icon: (x.skills[0] || {}).icon, off: full(x) || (x.horseman && !u.horseman),
+      desc: x.horseman && !u.horseman ? T('Only a Horseman can hold this rank.') : full(x) ? T('Held by %s.', u.rank_holders[x.id].join(', ')) : x.skills.map(s => s.name).join(', ')}));
+    picker(T('Add rank'), rows, x => doEdit('set_rank', [u.uid, x.id]), {kind: 'rank', okLabel: T('Give rank'),
+      detail: x => `<b>${esc(x.name)}</b>${x.skills.map(s => `<div class="desc"><b>${esc(s.name)}</b><br>${esc(s.desc).replace(/\n+/g, '<br>')}</div>`).join('')}
+        <div class="note">${x.max < 0 ? '' : T('Up to %s in the troop.', x.max)}${u.animal ? '' : ' ' + T('Adds %s to the daily wage.', x.salary)}
+        ${x.horseman ? ' ' + T('In the game, the %s in the camp gives this rank, only to a Horseman.', esc(x.cup)) : ''}
+        ${x.id === 'Captain' ? ' ' + T('The first Captain also unlocks the Strategy Table, as in the game.') : ''}</div>`});
+  };
+  if ($('#btnRankOff')) $('#btnRankOff').onclick = () => modal(T('Remove rank'),
+    `<p>${T('%s loses the rank <b>%s</b> and its skill.', esc(u.name), esc(u.rank_name))}</p>`,
+    [{label: T('Cancel')}, {label: T('Remove rank'), cls: 'primary', fn: () => { closeModal(); doEdit('set_rank', [u.uid, null]); return true; }}]);
   $$('#sub-main [data-step]').forEach(b => b.onclick = () => {
     const d = +b.dataset.d, k = b.dataset.step, uid = u.uid;
     // the unit as it is when this edit's turn comes (an earlier click may have changed it)
@@ -697,6 +906,11 @@ async function drawMain() {
     if (k === 'prof') return doEdit('set_profession', () => [uid, cur().profession, Math.max(0, Math.min(5, cur().profession_level + d))]);
     if (k.startsWith('attr:')) return doEdit('set_attr', () => { const a = cur().attrs.find(x => x.id === k.slice(5)); return [uid, a.id, Math.max(0, a.added + d)]; });
   });
+  if ($('#btnOrigin')) $('#btnOrigin').onclick = () => {
+    const o = u.origin, tag = `<span class="hasTag">${T('Current')}</span>`;
+    const rows = (o.kind ? [{id: '', name: T('No origin')}] : []).concat(o.choices.map(c => ({...c, off: c.name === o.name, extra: c.name === o.name ? tag : ''})));
+    picker(o.kind ? T('Change origin') : T('Add origin'), rows, x => doEdit('set_origin', [u.uid, x.id || null]), {noIcons: true, okLabel: T('Choose')});
+  };
   const sp = $('#selProf');
   if (sp) sp.onchange = () => doEdit('set_profession', [u.uid, sp.value || null, sp.value ? (u.job_levels[sp.value] ?? 0) : 0]);
   $$('#sub-main [data-rmstatus]').forEach(x => x.onclick = e => { e.stopPropagation(); doEdit('remove_status', [u.uid, x.dataset.rmstatus]); });
@@ -742,9 +956,10 @@ function drawRel() {
 }
 // content a mod added (gamedata.modded): a tag, a small mark for tight places, and the warning
 const MODDED = {
-  item: [N('Modded item'), N('Before uninstalling the mod, remove this item from your save: unequip it in the game, then remove it from the party chest here.')],
+  item: [N('Modded item'), N('Before uninstalling the mod, remove this item from your save: send it to the party chest in the Equipment tab of the unit that wears it, then remove it from the chest.')],
   skill: [N('Modded skill'), N('Before uninstalling the mod, remove this skill here from every unit that has it.')],
   status: [N('Modded status'), N('Before uninstalling the mod, remove this status here from every unit that has it.')],
+  rank: [N('Modded rank'), N('Before uninstalling the mod, remove this rank here from the unit that has it.')],
   title: [N('Modded title'), N('Before uninstalling the mod, remove this title here from the unit that has it.')],
   trait: [N('Modded trait'), N('Before uninstalling the mod, remove this trait here from every unit that has it.')],
   cls: [N('Modded class'), N('Before uninstalling the mod, change every unit of this class to another class here.')],
@@ -777,7 +992,7 @@ async function drawTraits() {
         : `<div class="dim">${role === 'owner' ? T('No animal that can be a pet (war horses cannot) in the troop.') : T('No human in the troop.')}</div>`;
       const pony = u.body === 'pack' || (role === 'owner' && list.some(o => o.body === 'pack'));
       return `<div class="box"><b>${T('Owner / Pet')}</b><div style="margin:6px 0">${cur}</div>${form}
-        ${pony ? `<div class="note">${T('A Pony enters battle only with War Pony. As a pet, it is controlled while its owner is alive in the battle.')}</div>` : ''}
+        ${role ? `<div class="note">${T('A pet is controlled while its owner is alive in the battle.')}${pony ? ' ' + T('A Pony enters battle only with War Pony.') : ''}</div>` : ''}
         <div class="dim" style="font-size:12px;margin-top:4px">${T('The owner is a human and the pet an animal or the Pony.')}</div></div>`;
     }
     if (kind === 'twin') {
@@ -902,7 +1117,6 @@ async function drawClass() {
   const u = S.sheet;
   if (u.prisoner) return drawPrisonerClass(u);
   const trees = await cat('trees');
-  const tree = trees.find(t => t.id === u.was_type);
   // the tree as the game draws it (user 2026-12-20): one row per level going down, up to 5 skills a row (the
   // specialisations add theirs to rows 3, 5 and 8), and the picked skill's card beside it
   const rows = new Map();
@@ -911,9 +1125,9 @@ async function drawClass() {
   const other = u.skills.filter(s => !inTree.has(s.id));
   if (!S.skPick || (!inTree.has(S.skPick) && !u.skills.some(s => s.id === S.skPick))) S.skPick = (u.skills[0] || u.tree_rows[0] || {}).id;
   const cell = s => `<button class="sk${s.learnt ? ' got' : ''}${s.locked ? ' lk' : ''}${s.above ? ' above' : ''}${s.id === S.skPick ? ' pick' : ''}" data-sk="${esc(s.id)}">
-      ${ico(s.icon)}<span class="nm"><span>${esc(s.name)}</span>${s.spec ? `<span class="sp">${s.locked ? '🔒 ' : ''}${esc(s.spec)}</span>` : ''}</span>
+      ${ico(s.icon)}<span class="nm"><span>${esc(s.name)}</span>${s.spec ? `<span class="sp">${s.locked ? '🔒 ' : ''}${s.dlc ? 'DLC · ' : ''}${esc(s.spec)}</span>` : ''}</span>
       ${s.learnt && (u.skills.find(x => x.id === s.id) || {}).warn ? '<span class="w">⚠</span>' : ''}${moddedMark(s.modded, 'skill')}</button>`;
-  const treeHtml = [...rows.entries()].map(([r, list]) => `<div class="trw${r > u.level ? ' above' : ''}${r === 3 && list.some(s => s.spec) ? ' spec' : ''}">
+  const treeHtml = [...rows.entries()].map(([r, list]) => `<div class="trw${r > u.level ? ' above' : ''}${list.every(s => s.spec) ? ' spec' : ''}">
       <div class="lvb"><b>${r}</b><span>${T('Level')}</span></div><div class="cells">${list.map(cell).join('')}</div></div>`).join('');
   $('#sub-class').innerHTML = `<div class="skwrap"><div class="skleft">
     <div class="ipanel"><div class="row">${ico('class:' + u.kind)}<span class="dim">${T('Class')}</span><b>${esc(u.class_name)}</b>${moddedTag(u.class_modded, 'cls')}
@@ -922,10 +1136,11 @@ async function drawClass() {
       ${trees.map(t => `<option value="${esc(t.id)}" ${u.captured && t.id === u.was_type ? 'selected' : ''}>${T('Recruited prisoner: %s', esc(t.name))}</option>`).join('')}</select>`}</div>
     ${u.horseman ? `<p class="dim mnote">${T('Base class. The Horseman class of this rider is in the Horseman tab.')}</p>` : ''}
     ${u.werewolf_tab ? `<p class="dim mnote">${T('Human form. The werewolf skills are in the %s tab: the game uses them only in werewolf form.', esc(u.werewolf_name))}</p>` : ''}
-    ${u.animal ? '' : `<p class="dim mnote">${u.captured ? (tree ? T('Prisoner tree with the passives %s.', esc(tree.passives.join(', '))) : T('Prisoner tree.')) : T('Tree of every playable class that uses the same weapon.')}
+    ${u.animal ? '' : `<p class="dim mnote">${u.captured ? (u.tree_passives.length ? T('Prisoner tree with the passives %s.', esc(u.tree_passives.join(', '))) : T('Prisoner tree.')) : T('Tree of every playable class that uses the same weapon.')}
       ${u.horseman ? T('A recruited prisoner cannot be a Horseman: with a prisoner tree the game refuses the Horse-Riding Manual, so this rider cannot take one.') : T('A recruited prisoner cannot be a Horseman: with a prisoner tree the game refuses the Horse-Riding Manual and removes the Horseman class when it loads the save.')}</p>`}</div>
-    ${treeHtml ? `<div class="ipanel vtree"><div class="row" style="margin-bottom:10px"><h2 style="margin:0">${T('Skill tree')} <span class="dim legend">${T('gold = learnt · faded = above this unit\'s level · 🔒 = specialisation not unlocked in this save')}</span></h2>
-      <span class="grow"></span><button id="btnAddSkill" class="primary">${T('+ Add skill')}</button></div>${treeHtml}</div>` : ''}
+    ${treeHtml ? `<div class="ipanel vtree"><div class="row" style="margin-bottom:10px;flex-wrap:nowrap"><h2 style="margin:0">${T('Skill tree')} <span class="dim legend">${T('gold = learnt · faded = above this unit\'s level · 🔒 = specialisation not unlocked in this save')}</span></h2>
+      <span class="grow"></span><button id="btnRespec" style="flex:none"${u.respec ? '' : ' disabled'} title="${esc(u.respec ? T('Forget the skills of the tree and choose them again') : T('Nothing to respec'))}">${T('Respec')}</button>
+      <button id="btnAddSkill" class="primary" style="flex:none">${T('+ Add skill')}</button></div>${treeHtml}</div>` : ''}
     ${!treeHtml || other.length ? `<div class="ipanel"><div class="row" style="margin-bottom:10px"><h2 style="margin:0">${treeHtml ? T('Other skills') : T('Skills')}</h2>
       <span class="grow"></span>${treeHtml ? '' : `<button id="btnAddSkill" class="primary">${T('+ Add skill')}</button>`}</div>
       <div class="cells free">${other.map(s => cell(Object.assign({}, s, {learnt: true}))).join('') || `<span class="dim">${T('None learnt.')}</span>`}</div>
@@ -936,22 +1151,38 @@ async function drawClass() {
     const id = S.skPick, t = u.tree_rows.find(s => s.id === id), l = u.skills.find(s => s.id === id), s = l || t;
     $$('#sub-class [data-sk]').forEach(b => b.classList.toggle('pick', b.dataset.sk === id));
     if (!s) { $('#skCard').innerHTML = `<div class="empty">${T('Pick a skill.')}</div>`; return; }
-    const row = t ? t.row : l.row;
+    const row = t ? t.row : l.row, sp = t && t.class ? u.specs[t.class] : null;
+    // a unit has one class skill at a time: another one comes only with its specialisation (user 2026-12-24 horses, 2026-12-25 every class).
+    // Master Class must be learnt in the game (core/spec.py unlocks)
+    const own = !!(t && t.own), single = !l && !own && u.single_skills.includes(id), mine = u.tree_rows.find(x => x.own);
+    // Change specialisation belongs to the skill a specialisation begins with, not to its later passives (user 2026-12-27)
+    const first = u.single_skills.includes(id);
     $('#skCard').innerHTML = `<div class="row">${ico(s.icon)}<div><b class="big2">${esc(s.name)}</b>${moddedTag(s.modded, 'skill')}
-        <div class="dim">${row != null ? T('Level %s', row) : T("Not in this unit's tree.")}${l ? ' · ' + T('learnt') : ''}${t && t.spec ? ' · ' + esc(t.spec) : ''}</div></div></div>
+        <div class="dim">${row != null ? T('Level %s', row) : T("Not in this unit's tree.")}${l || own ? ' · ' + T('learnt') : ''}${t && t.spec ? ' · ' + esc(t.spec) : ''}</div></div></div>
       <div class="desc">${esc(s.desc || '') || `<span class="dim">${T('No description.')}</span>`}</div>${refsHtml(s.refs)}
-      ${t && t.locked ? `<div class="note">${T('The specialisation %s is not unlocked in this save yet. The game unlocks a specialisation for the whole troop.', esc(t.spec || ''))}</div>` : ''}
+      ${t && t.dlc ? `<div class="note">${T('Restricted to the Knights of Fardensa DLC: %s belongs to it, and this save was last played without the DLC. If you own it, load and save the game once.', esc(t.spec || ''))}</div>`
+        : t && t.locked ? `<div class="note">${T('The specialisation %s is not unlocked in this save yet. The game unlocks a specialisation for the whole troop.', esc(t.spec || ''))}</div>` : ''}
+      ${own ? `<div class="note">${T('This skill comes with the class %s. To have another one in its place, change the specialisation.', esc(u.class_name))}</div>` : ''}
+      ${single && !t.dlc ? `<div class="note">${mine ? T('This unit has one class skill at a time. Changing to %s gives %s in place of %s.', esc(t.spec), esc(s.name), esc(mine.name)) : T('This unit has one class skill at a time. It comes with the specialisation %s.', esc(t.spec))}</div>` : ''}
+      ${t && t.unlocks ? `<div class="note">${l ? T('In the game, learning this skill is what starts the unlock of %s. If it was added with an editor and the unlock never started, remove it here and learn it in the game.', esc(t.unlocks)) : T('Learn this one in the game: that is what starts the unlock of %s. Learnt here, it would spend the level-up choice and unlock nothing.', esc(t.unlocks))}</div>` : ''}
+      ${t && t.game_only && !t.unlocks ? `<div class="note">${l ? T('Its skill is picked in the game: any one left behind on an earlier level of the tree.') : T('Learn this one in the game: at its level, it lets the unit pick one skill left behind on an earlier level of the tree.')}</div>` : ''}
       ${l && l.warn ? `<div class="note">${esc(l.warn)}</div>` : ''}
-      ${!l && t && t.above && !t.locked ? `<div class="note">${T('Row %s is above level %s: learning it now can lock the level up at row %s.', row, u.level, row)}</div>` : ''}
+      ${!l && t && t.above && !t.dlc && !single && !t.game_only ? `<div class="note">${T('Row %s is above level %s: learning it now can lock the level up at row %s.', row, u.level, row)}</div>` : ''}
       ${s.note ? `<div class="note">${esc(s.note)}</div>` : ''}${moddedNote(s.modded, 'skill')}
       <div class="row" style="margin-top:12px">${l ? `<button class="danger" id="btnForget">${T('Remove this skill')}</button>`
-        : t && !t.locked ? `<button class="primary" id="btnLearn">${T('Learn')}</button>` : ''}</div>`;
+        : t && !t.dlc && !own && !single && !t.game_only ? `<button class="primary" id="btnLearn">${T('Learn')}</button>` : ''}
+        ${sp && !sp.dlc && first ? `<button id="btnSpec"${single ? ' class="primary"' : ''} title="${esc(T('The class of this unit becomes %s', sp.name))}">${T('Change specialisation')}</button>` : ''}</div>`;
     fillIcons($('#skCard'));
     if ($('#btnForget')) $('#btnForget').onclick = () => doEdit('set_skills', [u.uid, u.skills.map(z => z.id).filter(z => z !== id)]);
-    if ($('#btnLearn')) $('#btnLearn').onclick = () => doEdit('set_skills', [u.uid, [...u.skills.map(z => z.id), id]]);
+    if ($('#btnLearn')) $('#btnLearn').onclick = () => {
+      const learn = () => doEdit('set_skills', [u.uid, [...u.skills.map(z => z.id), id]]);
+      if (t && t.locked) askLocked(t, learn); else learn();
+    };
+    if ($('#btnSpec')) $('#btnSpec').onclick = () => askSpec(u, t.class);
   };
   $$('#sub-class [data-sk]').forEach(b => b.onclick = () => { S.skPick = b.dataset.sk; drawCard(); });
   drawCard();
+  if ($('#btnRespec')) $('#btnRespec').onclick = () => askRespec(u);
   $('#btnAddSkill').onclick = async () => {
     // skills the class already gives by itself (innate) are not offered
     const all = await cat('skills'), have = new Set([...u.skills.map(s => s.id), ...(u.innate || [])]);
@@ -965,12 +1196,15 @@ async function drawClass() {
     // only = 'class:<id>': a skill made for one class (Ragnarök of the mod: Ferocious Wolf)
     const fits = s => !(u.werewolf_tab ? s.ww : s.ww_any) && (!s.only || (s.only.startsWith('class:') ? u.kind === s.only.slice(6) : s.only === 'captured' ? u.captured : s.only === 'horse' ? u.body === 'horse'
       : s.only === 'animal' ? u.animal && u.body !== 'horse' : s.only === 'werewolf' ? false : u.weapon === s.only));
-    const rows = all.filter(s => !have.has(s.id) && fits(s) && (!s.mech || u.tree[s.id] !== undefined)).map(s => {
-      const row = u.tree[s.id];
-      return Object.assign({}, s, {row, inTree: row !== undefined,
-        extra: row !== undefined ? `<span class="dim">${T('row %s', row)}</span>${row > u.level ? ' <span class="warn">⚠</span>' : ''}` : ''});
+    // the skills of a locked specialisation are in the tree too, and ask first; those of a DLC the save lacks and the class skills of the other specialisations are left out
+    const cells = new Map(u.tree_rows.map(s => [s.id, s])), closed = new Set([...u.dlc_skills, ...u.single_skills]);
+    const rows = all.filter(s => !have.has(s.id) && !closed.has(s.id) && fits(s) && (!s.mech || u.tree[s.id] !== undefined || cells.has(s.id))).map(s => {
+      const c = cells.get(s.id), row = c ? c.row : u.tree[s.id];
+      return Object.assign({}, s, {row, inTree: row !== undefined, locked: !!(c && c.locked), spec: c && c.spec,
+        extra: c && c.locked ? `<span class="dim">🔒 ${esc(c.spec || '')}</span>` : row !== undefined ? `<span class="dim">${T('row %s', row)}</span>${row > u.level ? ' <span class="warn">⚠</span>' : ''}` : ''});
     }).sort((a, b) => (b.inTree - a.inTree) || ((a.row ?? 99) - (b.row ?? 99)) || a.name.localeCompare(b.name));
-    picker(T('Add a skill'), rows, s => doEdit('set_skills', [u.uid, [...u.skills.map(x => x.id), s.id]]), {kind: 'skill',
+    const add = s => doEdit('set_skills', [u.uid, [...u.skills.map(x => x.id), s.id]]);
+    picker(T('Add a skill'), rows, s => s.locked ? askLocked(s, () => add(s)) : add(s), {kind: 'skill',
       filters: [{label: T('This tree'), test: r => r.inTree}, {label: T('All skills'), test: () => true}],
       detail: s => `${ico(s.icon)} <b>${esc(s.name)}</b> ${s.inTree ? `<span class="dim">${T('row %s', s.row)}</span>` : `<span class="dim">${T('not in this tree')}</span>`}${moddedNote(s.modded, 'skill')}
         <div class="desc">${esc(s.desc) || `<span class="dim">${T('No description.')}</span>`}</div>
@@ -979,7 +1213,7 @@ async function drawClass() {
         ${s.row > u.level ? `<div class="note">${T('Row %s is above level %s: learning it now can lock the level up at row %s.', s.row, u.level, s.row)}</div>` : ''}`});
   };
   $('#btnClass').onclick = async () => {
-    const dr = await pywebview.api.class_drops(u.uid), drops = (dr.ok && dr.drops) || {};  // skills each class cannot keep
+    const dr = await pywebview.api.class_drops(u.uid), drops = (dr.ok && dr.drops) || {}, trees = (dr.ok && dr.trees) || {};  // skills each class cannot keep
     const rows = (await cat('classes')).map(c => Object.assign({}, c, {icon: 'class:' + c.id,
       extra: c.group === 'animal' ? `<span class="badge">${T('animal')}</span>` : c.group === 'faction' ? `<span class="badge">${esc(c.factions[0])}</span>` : ''}));
     picker(T('Change class'), rows, c => doEdit('set_class', [u.uid, c.id]), {okLabel: T('Change'), kind: 'cls',
@@ -987,12 +1221,81 @@ async function drawClass() {
         {label: T('Animals'), test: c => c.group === 'animal'}, {label: T('All'), test: () => true}],
       detail: c => `${ico('class:' + c.id)} <b>${esc(c.name)}</b>${moddedNote(c.modded, 'cls')}
         ${c.factions.length ? `<div class="dim">${T('Fielded by: %s', esc(c.factions.join(', ')))}</div>` : ''}
-        ${c.group === 'faction' ? `<div class="note">${T('An enemy class: it has no player skill tree of its own. Use a recruited-prisoner tree to give it one.')}</div>` : ''}
+        ${c.group !== 'faction' ? '' : u.horseman ? `<div class="note">${T('An enemy class. A Horseman cannot be a recruited prisoner, so this unit does not get the prisoner skill tree of the faction: its skill tree and traits stay as they are.')}</div>` : treeNote({tree: trees[c.id]}, dr.freed)}
         ${drops[c.id] ? `<div class="note">${T('This class cannot have these skills, so they are removed: %s.', esc(drops[c.id].join(', ')))}</div>` : ''}
         ${c.animal !== u.animal ? `<div class="note red">${T('Changing between an animal and a human class can break the unit (equipment, profession).')}</div>` : ''}`});
   };
   const st = $('#selTree');
   if (st) st.onchange = () => doEdit('set_tree', [u.uid, st.value || null]);
+}
+
+// a specialisation this save has not unlocked: allowed, after a warning (user 2026-12-24)
+const lockedNote = name => `<div class="note">${T('<b>%s</b> is not unlocked in this save. This change is for this unit only and does not unlock it for the troop: until you unlock it in the game, the skills of its rows stay out of the skill tree the game shows.', esc(name))}</div>`;
+// ---------- Equipment tab (user 2026-12-29): what the unit wears, placed as in the game's unit window (core/gear.py).
+// Only to look at: the one action sends the piece to the party chest, where the editor can change it
+function drawGear() {
+  const u = S.sheet, el = $('#sub-gear');
+  const worn = u.gear.filter(g => g.item);
+  if (!worn.some(g => g.field === S.gearPick)) S.gearPick = (worn[0] || {}).field;
+  const cell = g => {
+    const i = g.item, tile = !i ? `<div class="gslot${g.tall ? ' tall' : ''}"></div>`
+      : `<button class="tile gslot${g.tall ? ' tall' : ''} b${i.rarity}${i.stolen ? ' stolen' : ''}${i.damage ? ' damaged' : ''}${g.field === S.gearPick ? ' on' : ''}" data-gear="${g.field}" title="${esc(i.name)}">
+        ${ico('item:' + i.kind)}${i.quality ? `<span class="st">${'★'.repeat(i.quality)}</span>` : ''}${moddedMark(i.modded)}${i.stolen ? `<span class="thief" title="${esc(T('Stolen'))}">!</span>` : ''}</button>`;
+    return `<div class="gplace">${tile}<span class="dim">${esc(g.label)}</span></div>`;
+  };
+  const row = r => { const l = u.gear.filter(g => g.row === r); return l.length ? `<div class="grow-${r}">${l.map(cell).join('')}</div>` : ''; };
+  el.innerHTML = `<div class="gearwrap"><div class="ipanel gearleft"><h2>${T('Equipment')}</h2>
+      ${u.gear.length ? row('top') + row('mid') + row('low') : `<div class="empty">${T('This unit has no equipment slots.')}</div>`}</div>
+    <div class="ipanel" id="gearCard"></div></div>`;
+  $$('#sub-gear [data-gear]').forEach(b => b.onclick = () => { S.gearPick = b.dataset.gear; drawGear(); });
+  fillIcons(el);
+  const g = worn.find(x => x.field === S.gearPick), card = $('#gearCard');
+  if (!g) { card.innerHTML = `<div class="empty">${T('Nothing equipped.')}</div>`; return; }
+  const i = g.item;
+  card.innerHTML = `<div class="row">${ico('item:' + i.kind)}<div><b>${esc(i.name)}</b><div class="r${i.rarity}">${esc(rarName(i.rarity))}</div>${i.stolen ? `<span class="stolenTag">${T('Stolen')}</span>` : ''}${i.damage ? `<span class="damagedTag">${T('Damaged')}</span>` : ''}${moddedTag(i.modded)}</div></div>
+    <p class="dim">${esc(g.label)}${'level' in i ? ' · ' + T('level %s', i.level) : ''}${i.quality ? ` · <span class="gstars">${'★'.repeat(i.quality)}</span>` : ''}${i.known ? '' : ' · ' + T('not in the game data')}</p>
+    <button id="btnToChest" class="primary"${i.why ? ' disabled' : ''}>${T('Send to the party chest')}</button>
+    ${i.why ? `<div class="note">${esc(i.why)}</div>` : ''}
+    ${moddedNote(i.modded)}
+    <div class="iteminfo" id="gearInfo" data-kind="${esc(i.kind)}"></div>
+    ${i.pattern ? `<h2>${T('Pattern')}</h2><div class="dim">${esc(Object.values(i.pattern).join(' · '))}</div>` : ''}
+    ${Object.entries(ADDON).filter(([, a]) => (i[a.list] || []).length).map(([what, a]) => `<h2>${T(a.title)}</h2><div class="chips">${i[a.list].map((x, n) => `<span class="chip" data-gaddon="${what}" data-n="${n}">${ico('item:' + x.kind)}${esc(x.name)}</span>`).join('')}</div>`).join('')}
+    ${i.damage ? `<div class="note">${T('Damaged: %s Armour lost until it is repaired.', i.damage)}</div>` : ''}
+    <p class="dim mnote">${T('This tab only shows the equipment. To change a piece, send it to the party chest and edit it in the Resources tab.')}</p>`;
+  fillIcons(card);
+  itemInfoInto($('#gearInfo'), i.kind, i.pattern ? {level: i.pattern.level, quality: i.pattern.quality, src: i.pattern.itemSrc, layers: i.layers}
+    : {level: i.level, quality: i.quality, layers: i.layers});
+  $$('#gearCard [data-gaddon]').forEach(c => c.onclick = async () => {
+    const x = i[ADDON[c.dataset.gaddon].list][+c.dataset.n], r = (await addonRows(c.dataset.gaddon)).find(y => y.id === x.kind);
+    infoCard(x.name, 'item:' + x.kind, r ? r.desc : '', r ? refsHtml(r.refs) : '');
+  });
+  $('#btnToChest').onclick = () => doEdit('gear_to_chest', [u.uid, g.field]);
+}
+function askLocked(s, fn) {
+  modal(T('Specialisation not unlocked'), `<p>${T('Add the skill %s all the same?', '<b>' + esc(s.name) + '</b>')}</p>${lockedNote(s.spec || '')}`,
+    [{label: T('Cancel')}, {label: T('Add all the same'), cls: 'primary', fn: () => { closeModal(); fn(); return true; }}]);
+}
+// Respec by the game's rules (core/spec.py): free here, confirmed because it takes several things away at once
+function askRespec(u) {
+  const r = u.respec, list = a => esc(a.join(', '));
+  modal(T('Respec'), `<p>${T('%s goes back to the start of its skill tree, as with a respec in the game. Its level-up choices are made again in the game.', '<b>' + esc(u.name || u.class_name) + '</b>')}</p><ul>
+      ${r.class ? `<li>${T('The specialisation goes too: the class becomes %s again.', '<b>' + esc(r.class) + '</b>')}</li>` : ''}
+      ${r.lost.length ? `<li>${T('Skills forgotten: %s.', list(r.lost))}</li>` : ''}
+      ${r.stay.length ? `<li>${T('Skills that stay: %s.', list(r.stay))}</li>` : ''}
+      ${r.gear.length ? `<li>${T('These go to the party chest: %s.', list(r.gear))}</li>` : ''}
+      <li>${T('Level and attributes stay as they are.')}</li></ul>`,
+    [{label: T('Cancel')}, {label: T('Respec'), cls: 'primary', fn: () => { closeModal(); doEdit('respec', [u.uid]); return true; }}]);
+}
+function askSpec(u, cls) {
+  const s = u.specs[cls], list = a => esc(a.join(', '));
+  modal(T('Change specialisation'), `<p>${T('%s changes from %s to %s.', '<b>' + esc(u.name || u.class_name) + '</b>', esc(u.class_name), '<b>' + esc(s.name) + '</b>')}</p><ul>
+      <li>${T('The first skill of a specialisation comes with it: this unit gets the one of %s and loses the one of its present specialisation, if it has one.', esc(s.name))}</li>
+      ${s.drops.length ? '' : `<li>${T('Its learnt skills stay.')}</li>`}
+      ${s.drops.length ? `<li>${T('This class cannot have these skills, so they are removed: %s.', list(s.drops))}</li>` : ''}
+      ${s.gear.length ? `<li>${T('This class cannot wear these, so they go to the party chest: %s.', list(s.gear))}</li>` : ''}
+      ${s.early ? `<li>${T('The unit is below the level of this choice: the game will still ask for a specialisation when it gets there.')}</li>` : ''}</ul>
+    ${s.locked ? lockedNote(s.name) : ''}`,
+    [{label: T('Cancel')}, {label: s.locked ? T('Change all the same') : T('Change'), cls: 'primary', fn: () => { closeModal(); doEdit('set_spec', [u.uid, cls]); return true; }}]);
 }
 
 // a prisoner: class and skills stay closed until it is recruited, as in the game
@@ -1011,26 +1314,38 @@ function drawPrisonerClass(u) {
     [{label: T('Cancel')}, {label: T('Recruit'), cls: 'primary', fn: () => { closeModal(); doEdit('recruit_prisoner', [u.uid]); return true; }}]);
 }
 
-// ---------- Horseman tab (read only)
+// ---------- Horseman tab: the skills the game gives for quests (core/horseman.py)
 function drawHorseman() {
   const u = S.sheet, h = u.horseman, el = $('#sub-horseman');
   if (!h) { el.innerHTML = ''; return; }
-  const chip = s => `<span class="chip" data-hskill="${esc(s.id)}">${ico(s.icon)}${esc(s.name)}</span>`;
-  const all = [...h.tree, ...h.unlocked, ...h.active, ...(h.selected ? [h.selected] : [])];
-  const unl = new Set(h.unlocked.map(s => s.id)), act = new Set(h.active.map(s => s.id));
+  const all = h.rows.flatMap(r => r.skills);
+  const states = [N('Locked'), N('Unlocked'), N('Upgraded')];
+  const quest = (s, n) => s.quests[n] ? `<div class="hq${s.state > n ? ' done' : ''}"><span class="dim">${esc(n ? h.texts.upgrade : h.texts.unlock)}:</span> ${esc(s.quests[n].text)} <span class="dim">(${s.quests[n].count}×)</span></div>` : '';
+  const cell = (r, s) => `<div class="hskill${s.state ? ' got' : ''}${s.active ? ' use' : ''}">
+      <div class="hshead" data-hskill="${esc(s.id)}">${ico(s.icon)}<div><b>${esc(s.name)}</b>${s.class_name ? `<span class="dim">${esc(s.class_name)}${s.dlc ? ' · DLC' : ''}</span>` : s.dlc ? '<span class="dim">DLC</span>' : ''}</div></div>
+      <div class="seg hseg">${states.slice(0, s.levels + 1).map((t, n) => `<button class="${s.state === n ? 'on' : ''}" data-hs="${esc(s.id)}" data-v="${n}" ${n && !r.open && !s.state ? 'disabled' : ''}>${T(t)}</button>`).join('')}</div>
+      ${quest(s, 0)}${quest(s, 1)}
+      ${s.running ? `<div class="gold hq">${T('Objective in progress')}</div>` : ''}
+      ${s.state ? s.active ? `<div class="gold hq">${T('In use')}</div>` : `<button class="small" data-huse="${esc(s.id)}">${T('Use this one')}</button>` : ''}</div>`;
   el.innerHTML = `<h2>${T('Horseman class')}</h2><div class="row">${ico(h.icon, '', 'H')}<b>${esc(h.class_name)}</b>
-      ${h.mount ? `<span class="dim">${T('Mount: <b>%s</b>', esc(h.mount))}</span>` : `<span class="dim">${T('No mount.')}</span>`}</div>
-    <p class="dim" style="font-size:12px">${T('The Horseman class is a second class on top of the base class (%s). Its skills come from goals, not from level-ups.', esc(u.class_name))}</p>
-    <h2>${T('Current goal skill')}</h2><div class="chips">${h.selected ? chip(h.selected) : `<span class="dim">${T('None.')}</span>`}</div>
-    <h2>${T('Unlocked skills')}</h2><div class="chips">${h.unlocked.map(chip).join('') || `<span class="dim">${T('None yet.')}</span>`}</div>
-    <h2>${T('Active skills')}</h2><div class="chips">${h.active.map(chip).join('') || `<span class="dim">${T('None.')}</span>`}</div>
-    <h2>${T('Horseman tree')}</h2><table class="attrs">${h.tree.map(s => `<tr><td class="dim">${T('Tier %s', s.row)}</td><td>${chip(s)}</td><td class="dim">${act.has(s.id) ? T('active') : unl.has(s.id) ? T('unlocked') : ''}</td></tr>`).join('')}</table>
-    <p class="dim" style="font-size:12px">${T('Shown for reference: editing the Horseman class is not available yet.')}</p>`;
+      <span class="dim">${h.mount ? T('Mount: <b>%s</b>', esc(h.mount)) : T('No mount: choose the horse in the game.')}</span>${h.lance ? `<span class="dim">${T('Lance: <b>%s</b>', esc(h.lance))}</span>` : ''}
+      <button id="btnUnhorse" class="danger small" style="margin-left:auto">${T('Remove the Horseman class…')}</button></div>
+    <p class="dim mnote">${T('A second class on top of the base class (%s). In the game each skill comes from an objective, not from level-ups. The unit uses one skill of each row.', esc(u.class_name))}
+      ${T('Unlocking a skill here closes its objective, if it is the one in progress. The game counters and achievements stay as they are.')}${all.some(s => s.dlc) ? ' ' + T('Skills marked DLC belong to classes that the game offers only to those who own that DLC.') : ''}</p>
+    ${h.rows.map((r, n) => `<h2>${T('Row %s', n + 1)}${r.open ? '' : ` <span class="dim hclosed">${T('unlock a skill of the row before first')}</span>`}</h2><div class="hrow">${r.skills.map(s => cell(r, s)).join('')}</div>`).join('')}`;
   fillIcons(el);
   $$('#sub-horseman [data-hskill]').forEach(x => x.onclick = () => {
     const s = all.find(y => y.id === x.dataset.hskill);
     infoCard(s.name, s.icon, s.desc, moddedNote(s.modded, 'skill'));
   });
+  $$('#sub-horseman [data-hs]').forEach(b => b.onclick = () => {
+    if (!b.classList.contains('on')) doEdit('horse_skill', [u.uid, b.dataset.hs, +b.dataset.v]);
+  });
+  $$('#sub-horseman [data-huse]').forEach(b => b.onclick = () => doEdit('horse_active', [u.uid, b.dataset.huse]));
+  $('#btnUnhorse').onclick = () => modal(T('Remove the Horseman class'), `<p>${T('%s goes back to the base class only (%s).', esc(u.name), esc(u.class_name))}</p>
+    <ul>${h.lance ? `<li>${T('The lance (%s) goes to the party chest.', esc(h.lance))}</li>` : ''}${h.mount ? `<li>${T('%s stays in the troop, without a rider.', esc(h.mount))}</li>` : ''}
+    <li>${T('The unlocked Horseman skills and the objective in progress are lost.')}</li>${u.rank_horseman ? `<li>${T('The rank %s goes too: only a Horseman can hold it.', esc(u.rank_name))}</li>` : ''}</ul>`,
+    [{label: T('Cancel')}, {label: T('Remove'), cls: 'danger', fn: () => { doEdit('remove_horseman', [u.uid]); }}]);
 }
 
 // ---------- Werewolf tab: the werewolf form and its skills (mutations)
@@ -1049,7 +1364,12 @@ function drawWerewolf() {
       ${ico(s.icon)}<button class="x" data-rmwskill="${esc(s.id)}" title="${esc(T('Remove this skill'))}" aria-label="${esc(T('Remove this skill'))}">${XICON}</button>
       <div class="lbl">${esc(s.name)}</div></div>`).join('')}
       ${w.offer.length ? `<div class="skill" id="btnAddWSkill"><span class="noimg" style="display:inline-flex;align-items:center;justify-content:center;font-size:26px;width:56px;height:56px;border:1px dashed var(--line);border-radius:8px">+</span><div class="lbl">${T('Add mutation')}</div></div>` : ''}</div>
-    <p class="dim" style="font-size:12px">${T('In the game a werewolf learns these with mutation injections. Each one only once.')}</p>`;
+    <p class="dim" style="font-size:12px">${T('In the game a werewolf learns these with mutation injections. Each one only once.')}</p>
+    <h2>${T('Cure')}</h2><button id="btnCure" class="danger">${T('Cure lycanthropy…')}</button>`;
+  $('#btnCure').onclick = () => { const name = id => esc((u.lycan_traits || {})[id] || id); modal(T('Cure %s of lycanthropy', u.name), `<p>${T('As the cure of the game does, the unit goes back to human form and loses:')}</p>
+    <ul><li>${T('the trait <b>%s</b>, and <b>%s</b> if it has it', name('Werewolf'), name('WerewolfEasyTransform'))}</li><li>${w.skills.length ? T('its mutations: %s', w.skills.map(s => esc(s.name)).join(', ')) : T('its mutations (it has none)')}</li></ul>
+    <p class="dim">${T('The trait %s stays, as in the game. You can take it off in the Traits tab.', name('Carnivorous'))}</p>`,
+    [{label: T('Cancel')}, {label: T('Cure'), cls: 'primary', fn: () => { doEdit('cure_werewolf', [u.uid]); }}]); };
   fillIcons(el);
   const ids = w.skills.map(s => s.id);
   $$('#sub-werewolf [data-rmwskill]').forEach(b => b.onclick = e => { e.stopPropagation(); doEdit('set_ww_skills', [u.uid, ids.filter(x => x !== b.dataset.rmwskill)]); });
@@ -1067,15 +1387,18 @@ function drawWerewolf() {
 }
 
 // ---------- Inventory
-const CATS = ['All', 'Weapons', 'Armour', 'Helmets', 'Consumables', 'Resources', 'Misc']; // N(): shown with T()
+const CATS = ['All', 'Weapons', 'Armour', 'Helmets', N('Accessories'), 'Consumables', 'Resources', 'Misc']; // N(): shown with T()
+// the item window has finer ones, in this order (core/gamedata.py item_group)
+const GROUPS = ['Weapons', 'Armour', 'Helmets', 'Accessories', N('Animal Gear'), N('Food and Drink'), 'Consumables', 'Resources', N('Camp'), N('Tavern'),
+  N('Ship'), N('Maps and Books'), 'Misc'];
 N('All'); N('Weapons'); N('Armour'); N('Helmets'); N('Consumables'); N('Resources'); N('Misc');
 const rarName = r => (S.texts && S.texts.rarity[r]) || ['Common', 'Unusual', 'Rare', 'Legendary'][r] || '';
 async function loadInv() {
   if (!S.state) return;
   const r = await api('inventory');
   S.inv = r ? r.items : [];
-  S.money = r ? r.money : null; S.moneyNames = r ? r.money_names : null;
-  S.invWidth = r ? r.width : 6;
+  S.money = r ? r.money : null; S.morale = r ? r.morale : null; S.moneyNames = r ? r.money_names : null; S.wanted = r ? r.wanted : null;
+  S.invWidth = r ? r.width : 6; S.invSorts = r ? r.sorts : [];
   if (S.invSel != null && !S.inv.some(i => i.uid === S.invSel)) S.invSel = null;
   drawInv();
   await loadBanner();
@@ -1106,6 +1429,7 @@ function bannerPicker() {
   const custom = b.icons.filter(i => i.custom && i.usable !== false);
   modal(T('Banner icon'), `
     <p class="dim" style="font-size:12px">${T("The icon on your camp's banner. The game's Banner window offers only its first %s icons; the others still show on the banner. If you open the Banner window later it shows no icon selected, and picking one there replaces this one.", b.cells)}</p>
+    ${b.lacking.length ? `<p class="dim" style="font-size:12px">${T("Icons %s to %s: the game has no pictures of them for the fief and for some sails, and the Throne Room would stay on a black screen. When you save, the editor adds the missing ones to a file of its own in the game folder (%s).", b.lacking[0], b.lacking[b.lacking.length - 1], esc(b.pak))}</p>` : ''}
     <h3>${T('Offered by the Banner window')}</h3><div class="bgrid">${cell({n: 0, name: T('None')})}${shown.map(cell).join('')}</div>
     ${hidden.length ? `<h3>${T('In the game but not offered')}</h3><div class="bgrid">${hidden.map(cell).join('')}</div>` : ''}
     ${mod.length ? `<h3>${T('Added by a mod (%s)', esc([...new Set(mod.map(i => i.modded))].join(', ')))}</h3>${moddedNote(true, 'banner')}<div class="bgrid">${mod.map(cell).join('')}</div>` : ''}
@@ -1183,13 +1507,42 @@ function drawMoney() {
   const m = S.money;
   $('#invMoney').innerHTML = m ? ['Gold', 'Influence'].map(k => `<span class="money">${ico('item:' + k)}${esc((S.moneyNames || {})[k] || k)}
     <input id="inMoney${k}" type="number" min="0" max="9999999" value="${m[k]}" style="width:100px"><button class="small" data-money="${k}">${T('Set')}</button></span>`).join('') : '';
+  // Happiness as the game shows it; its lowest value depends on the campfire (core/invops.py morale)
+  const mo = S.morale, tip = {Happiness: v => T('The Happiness the game shows: from %s to %s with your campfire.', v.min, v.max),
+    ActionPoint: v => T('The Valour Points you have now. The maximum of your troop is %s: camp, Happiness, food, Paths and traits raise it.', v.max)};
+  if (mo) $('#invMoney').innerHTML += ['Happiness', 'ActionPoint'].map(k => `<span class="money" title="${esc(tip[k](mo[k]))}">${ico('item:' + k)}${esc((S.moneyNames || {})[k] || k)}
+    <input id="inMorale${k}" type="number" min="${mo[k].min}" max="${mo[k].max}" value="${mo[k].value}" style="width:100px"><button class="small" data-morale="${k}">${T('Set')}</button></span>`).join('');
   fillIcons($('#invMoney'));
   $$('#invMoney [data-money]').forEach(b => b.onclick = () => doEdit('set_money', [b.dataset.money, +$('#inMoney' + b.dataset.money).value]));
+  $$('#invMoney [data-morale]').forEach(b => b.onclick = () => {
+    const k = b.dataset.morale, v = $('#inMorale' + k).value.trim(), {min, max} = mo[k];
+    if (v === '' || !(+v >= min && +v <= max)) return toast(T('Type a value from %s to %s.', min, max), true);
+    return doEdit('set_morale', [k, +v]);
+  });
+}
+// Wanted (user 2026-12-27): hours counted, Wanted Level and the two ways back; the rules are in core/wanted.py
+function drawWanted() {
+  const w = S.wanted, el = $('#invWanted');
+  el.classList.toggle('hidden', !w);
+  if (!w) { el.innerHTML = ''; return; }
+  const pips = Array.from({length: w.levels}, (_, i) => `<i class="${i < w.level ? 'on' : ''}"></i>`).join('');
+  el.innerHTML = `<div class="whead">${ico('item:StartWanted')}<b>${T('Wanted')}</b><span class="${w.active ? 'yes' : 'dim'}">${w.active ? T('The Guard is after you') : T('Not wanted')}</span></div>
+    <div class="wrow"><span>${T('Wanted Level')}</span><span class="pips">${pips}</span><b>${w.level} / ${w.levels}</b></div>
+    <div class="wrow" title="${esc(T('At 100 the Guard starts looking for you, and every 100 more raises the Wanted Level. The hunt ends below 50.'))}"><span>${T('Suspicion')}</span><b>${w.suspicion} / ${w.max}</b></div>
+    <div class="wrow" title="${esc(T('While this is 0, the game asks you to confirm a theft that would make you wanted.'))}"><span>${T('Hours spent being Wanted')}</span><b>${w.hours}</b></div>
+    <div class="wbtns"><button id="btnWantedClear"${w.clean ? ' disabled' : ''} title="${esc(T('Suspicion, Wanted Level and fines go to 0, as when you pay the Guard. The hours stay.'))}">${T('Clear Wanted')}</button><button
+      id="btnWantedReset"${w.clean && !w.hours ? ' disabled' : ''} title="${esc(T('Clears everything and the hours too, so the game warns you again before the theft that makes you wanted.'))}">${T('Reset Wanted')}</button></div>
+    <div class="note">${T('This affects other events in the game: Guard patrols, fines, danger while you rest, and quests and dialogues that depend on being Wanted.')}</div>`;
+  fillIcons(el);
+  $('#btnWantedClear').onclick = () => doEdit('wanted_clear', []);
+  $('#btnWantedReset').onclick = () => doEdit('wanted_reset', []);
 }
 function drawInv() {
   drawMoney();
+  drawWanted();
   const cnt = c => c === 'All' ? S.inv.length : S.inv.filter(i => i.category === c).length;
   $('#invFilters').innerHTML = CATS.map(c => `<button class="${c === S.invFilter ? 'on' : ''}" data-c="${c}" title="${esc(T(c))} (${cnt(c)})">${T(c)}<span class="cnt">${cnt(c)}</span></button>`).join('');
+  { const b = $('#invFilters'); b.classList.remove('tight'); b.classList.toggle('tight', b.scrollWidth > b.clientWidth); } // no room: the counts stay in the tooltips
   $$('#invFilters button').forEach(b => b.onclick = () => { S.invFilter = b.dataset.c; drawInv(); });
   // the chest as the game keeps it: the content list is the grid row by row, W wide (core/invops.py _covered / _put);
   // an item sits at its own index and covers the cells to its right / below. A filter dims the other items instead of
@@ -1207,20 +1560,82 @@ function drawInv() {
     slots.push(n === free ? `<div class="slot add" id="invAddSlot" style="${pos(n)}" title="${esc(T('Add items'))}">+</div>` : `<div class="slot" style="${pos(n)}"></div>`);
   $('#invGrid').innerHTML = slots.join('') + tiles.join('');
   $('#invInfo').textContent = T('%s stacks', S.inv.length);
-  $$('#invGrid .tile').forEach(t => t.onclick = () => { S.invSel = +t.dataset.uid; drawInv(); });
+  $$('#invGrid .tile').forEach(t => {
+    t.onclick = () => { if (!S.dragged) { S.invSel = +t.dataset.uid; drawInv(); } };
+    t.onpointerdown = e => dragItem(e, t);
+  });
+  $('#invSort').disabled = !S.inv.length;
   $('#invAddSlot').onclick = () => $('#btnAddItems').click();
   fillIcons($('#invGrid'));
   drawItemCard();
 }
+// drag an item to another place of the chest (core/invops.py move): a frame shows the cells it will take
+function dragItem(e, tile) {
+  if (e.button !== 0 || e.pointerType === 'touch') return;
+  const grid = $('#invGrid'), box = $('#invScroll'), i = S.inv.find(x => x.uid === +tile.dataset.uid), W = S.invWidth || 6;
+  if (!i) return;
+  const x0 = e.clientX, y0 = e.clientY, r0 = tile.getBoundingClientRect();
+  let on = false, x = x0, y = y0, to = i.index, ghost = null, drop = null, timer = 0;
+  S.dragged = false;
+  const cell = () => {   // the size of a cell and the gap between two, from the drawn grid
+    const c = getComputedStyle(grid), w = parseFloat(c.gridTemplateColumns), h = parseFloat(c.gridTemplateRows);
+    return [w + (parseFloat(c.columnGap) || 0), h + (parseFloat(c.rowGap) || 0), parseFloat(c.paddingLeft) || 0, parseFloat(c.paddingTop) || 0];
+  };
+  const mark = () => {
+    ghost.style.left = x - (x0 - r0.left) + 'px'; ghost.style.top = y - (y0 - r0.top) + 'px';
+    const g = grid.getBoundingClientRect(), [cw, ch, pl, pt] = cell();
+    const col = Math.round((x - (x0 - r0.left) - g.left - pl) / cw), row = Math.round((y - (y0 - r0.top) - g.top - pt) / ch);
+    const rows = getComputedStyle(grid).gridTemplateRows.split(' ').length;
+    const inside = x >= g.left - 8 && x <= g.right + 8;
+    to = inside ? Math.max(0, Math.min(rows - i.h, row)) * W + Math.max(0, Math.min(W - i.w, col)) : i.index;
+    drop.style.gridColumn = `${to % W + 1} / span ${i.w}`; drop.style.gridRow = `${Math.floor(to / W) + 1} / span ${i.h}`;
+  };
+  const move = ev => {
+    x = ev.clientX; y = ev.clientY;
+    if (!on) {
+      if (Math.abs(x - x0) + Math.abs(y - y0) < 6) return;
+      on = S.dragged = true;
+      tile.setPointerCapture(e.pointerId);
+      ghost = tile.cloneNode(true); ghost.className += ' dragghost'; ghost.removeAttribute('style');
+      ghost.style.width = r0.width + 'px'; ghost.style.height = r0.height + 'px';
+      document.body.appendChild(ghost);
+      drop = document.createElement('div'); drop.className = 'dropcell'; grid.appendChild(drop);
+      tile.classList.add('dragging');
+      timer = setInterval(() => {
+        const r = box.getBoundingClientRect(), d = y < r.top + 30 ? -10 : y > r.bottom - 30 ? 10 : 0;
+        if (d) { box.scrollTop += d; mark(); }
+      }, 30);
+    }
+    mark();
+  };
+  const end = async ev => {
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', end); window.removeEventListener('pointercancel', end);
+    clearInterval(timer);
+    if (!on) return;
+    ghost.remove(); drop.remove(); tile.classList.remove('dragging');
+    setTimeout(() => { S.dragged = false; });
+    if (ev.type !== 'pointercancel' && to !== i.index) await doEdit('inv_move', [i.index, to]);
+  };
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', end); window.addEventListener('pointercancel', end);
+}
+$('#invSort').onclick = () => {
+  const hint = {type: T('Items of the same type together.'), prix: T('The most valuable first. The local market and the bonuses of the troop are not counted.'),
+    poids: T('The heaviest stacks first.'), raret: T('The rarest first.')};
+  modal(T('Sort'), `<p>${T('Puts the whole party chest in order, as the same button does in the game.')}</p>
+    <div class="lyforms">${S.invSorts.map((s, n) => `<label><input type="radio" name="invSort" value="${esc(s.id)}" ${n ? '' : 'checked'}> <span><b>${esc(s.name)}</b><br><span class="dim">${esc(hint[s.id])}</span></span></label>`).join('')}</div>`,
+    [{label: T('Cancel')}, {label: T('Sort'), cls: 'primary', fn: () => { doEdit('inv_sort', [$('#mBody input[name=invSort]:checked').value]); }}]);
+};
 function drawItemCard() {
   const i = S.inv.find(x => x.uid === S.invSel);
   if (!i) { $('#invRight').innerHTML = `<div class="empty">${T('Pick an item.')}</div>`; return; }
   const gear = 'quality' in i, made = i.cls === 'st.item.Pattern' || i.cls === 'st.item.Seal', infoKind = i.src || i.kind;
   $('#invRight').innerHTML = `<div class="row">${ico('item:' + i.kind)}<div><b>${esc(i.name)}</b><div class="r${i.rarity}">${esc(rarName(i.rarity))}</div>${i.stolen ? `<span class="stolenTag">${T('Stolen')}</span>` : ''}${i.damage ? `<span class="damagedTag">${T('Damaged')}</span>` : ''}${moddedTag(i.modded)}</div></div>
     <p class="dim">${esc(T(i.category))}${i.known ? '' : ' · ' + T('not in the game data')}</p>
-    ${i.cls === 'st.item.Pattern' ? `<div class="note">${T('Gives the stats of <b>%s</b> to an item of the same type. Below: what %s does.', esc(i.src_name), esc(i.src_name))}</div>` : ''}
+    ${i.cls === 'st.item.Pattern' ? `<div class="note">${T('Gives the stats of <b>%s</b> to an item of the same type. Below: what %s does.', esc(i.src_name), esc(i.src_name))}</div>
+      <div class="dim mnote">${T('A loose Pattern cannot hold armour layers or a Seal. Put them on the armour or helmet that carries it.')}</div>` : ''}
     ${i.cls === 'st.item.Seal' ? `<div class="note">${T('Gives the skill or passive of <b>%s</b> to any helmet. Below: what %s does.', esc(i.src_name), esc(i.src_name))}</div>` : ''}
-    ${i.seal ? `<p>${T('Seal: <b>%s</b>', esc(i.seal))}</p>` : ''}
     ${moddedNote(i.modded)}
     <div class="iteminfo" id="invItemInfo" data-kind="${esc(infoKind)}"></div>
     ${gear ? `<h2>${T('Quality')}</h2><div class="stars">${[1, 2, 3].map(n => `<span data-q="${n}" class="${n <= i.quality ? 'on' : ''}">★</span>`).join('')}
@@ -1228,7 +1643,7 @@ function drawItemCard() {
     ${'level' in i ? `<h2>${T('Level')}</h2>${stepper(i.level, 'ilevel')}` : ''}
     ${gear ? '<div id="invColours"></div>' : ''}
     ${i.pattern ? `<h2>${T('Pattern')}</h2><div class="dim">${esc(Object.values(i.pattern).join(' · '))}</div>` : ''}
-    ${i.layers ? `<h2>${T('Layers')}</h2><div class="dim">${esc(i.layers.join(', '))}</div>` : ''}
+    ${addonsHtml(i)}
     <h2>${T('Quantity')}</h2><div class="row"><input id="inQty" type="number" min="1" max="${i.stack ? 9999 : 50}" value="${i.count}" style="width:100px"><button id="btnQty">${T('Set')}</button></div>
     ${!i.stack && i.count > 1 ? `<div class="note">${T('%s identical copies in one stack, as the game keeps them. Every change here (quality, level, colour, replace, remove) applies to all of them.', i.count)}</div>` : ''}
     ${i.stolen ? `<div class="note">${T('Stolen: the Guard can recognise it, and selling or using it adds to your fine while you are wanted. Launder does what the Thief does at camp: the item stops being stolen.')}</div>` : ''}
@@ -1240,6 +1655,7 @@ function drawItemCard() {
     ? {level: i.pattern.level, quality: i.pattern.quality, src: i.pattern.itemSrc, layers: i.layers}
     : {level: i.level, quality: i.quality, layers: i.layers});
   const idx = i.index;
+  addonsWire(i);
   $$('#invRight [data-q]').forEach(s => s.onclick = () => doEdit('inv_quality', [idx, +s.dataset.q]));
   $$('#invRight [data-step]').forEach(b => b.onclick = () => doEdit('inv_level', () => {
     const now = S.inv.find(x => x.uid === i.uid) || i;
@@ -1250,11 +1666,56 @@ function drawItemCard() {
   if ($('#btnLaunder')) $('#btnLaunder').onclick = () => doEdit('inv_launder', [idx]);
   if ($('#btnRepair')) $('#btnRepair').onclick = () => doEdit('inv_repair', [idx]);
   $('#btnRm').onclick = () => { S.invSel = null; doEdit('inv_remove', [idx]); };
-  if ($('#btnRepl')) $('#btnRepl').onclick = () => itemPicker(T('Replace %s', i.name), false, it => doEdit('inv_replace', [idx, it.id]), i.category);
+  if ($('#btnRepl')) $('#btnRepl').onclick = () => itemPicker(T('Replace %s', i.name), false, it => doEdit('inv_replace', [idx, it.id]), i.group);
   if (gear) drawItemColours(i);
 }
 // colour of a chest item: cloth tint (armours with HasColor) and dye variant (items with colorSwap), api.item_colours
 const hex6 = v => '#' + (v & 0xFFFFFF).toString(16).padStart(6, '0');
+// oils of a weapon and layers of an armour: chips with an x, and + Add while there is a free place (core/invops.py)
+const ADDON = {
+  layer: {list: 'layer_list', places: 'layer_places', title: N('Layers'), add: N('+ Add layer'), pick: N('Add a layer')},
+  oil: {list: 'oil_list', places: 'oil_places', title: N('Oils'), add: N('+ Add oil'), pick: N('Add an oil')},
+  seal: {list: 'seal_list', places: 'seal_places', title: N('Seal'), add: N('+ Add seal'), pick: N('Add a seal')},
+};
+function addonsHtml(i) {
+  return Object.entries(ADDON).filter(([, a]) => i[a.list]).map(([what, a]) => {
+    const l = i[a.list], top = i[a.places];
+    return `<h2>${T(a.title)} <span class="dim">${T('%s of %s', l.length, Math.max(top, l.length))}</span></h2>
+    <div class="chips">${l.map((x, n) => `<span class="chip" data-addon="${what}" data-n="${n}">${ico('item:' + x.kind)}${esc(x.name)}<span class="x" data-rmaddon="${what}" data-n="${n}" title="${esc(T('Remove'))}">×</span></span>`).join('')}
+      ${l.length < top ? `<button class="small" data-addaddon="${what}">${T(a.add)}</button>` : ''}</div>
+    ${what === 'layer' && l.length >= top && top < 3 ? `<p class="dim mnote">${T('An armour takes one layer for each star. Give it more stars to add more.')}</p>` : ''}
+    ${what === 'seal' ? `<p class="dim mnote">${T('The Seal takes the place of the helmet\'s own skill or passive.')}</p>` : ''}
+    ${what === 'oil' ? `<p class="dim mnote">${T('In the game the second oil comes with the path Mysteries and Wisdom. Here it works without it.')}</p>` : ''}`;
+  }).join('');
+}
+async function addonRows(what) {
+  const k = 'addon:' + what;
+  if (!S.cat[k]) { const r = await api('add_ons', what); if (!r) return []; S.cat[k] = r.rows; }
+  return S.cat[k];
+}
+const addonDetail = r => `${ico(r.icon)} <b class="r${r.rarity}">${esc(r.name)}</b>${moddedNote(r.modded)}<div class="desc">${esc(r.desc)}</div>${refsHtml(r.refs)}`;
+function addonsWire(i) {
+  const idx = i.index;
+  $$('#invRight [data-addaddon]').forEach(b => b.onclick = async () => {
+    const what = b.dataset.addaddon, a = ADDON[what], has = x => what === 'oil' && i.oil_list.some(o => o.kind === x.id);
+    const all = await addonRows(what), own = what === 'seal' && all.find(r => r.id === i.kind);
+    const rows = all.filter(r => !r.dup).map(r => own && own.skill === r.skill ? {...r, off: true, extra: `<span class="hasTag">${T('The helmet has it')}</span>`} : has(r) ? {...r, off: true, extra: `<span class="hasTag">${T('Already added')}</span>`}
+      : r.level > i.layer_level ? {...r, off: true, extra: `<span class="hasTag">${T('Needs level %s', r.level)}</span>`} : r);
+    picker(T(a.pick), rows, r => doEdit(`inv_${what}_add`, [idx, r.id]), {listH: '40vh', detail: addonDetail});
+  });
+  $$('#invRight [data-addon]').forEach(c => c.onclick = async () => {
+    const x = i[ADDON[c.dataset.addon].list][+c.dataset.n], r = (await addonRows(c.dataset.addon)).find(y => y.id === x.kind);
+    infoCard(x.name, 'item:' + x.kind, r ? r.desc : '', r ? refsHtml(r.refs) : '');
+  });
+  $$('#invRight [data-rmaddon]').forEach(c => c.onclick = e => {
+    e.stopPropagation();
+    const what = c.dataset.rmaddon, n = +c.dataset.n, x = i[ADDON[what].list][n];
+    const off = keep => () => { doEdit(`inv_${what}_remove`, what === 'seal' ? [idx, keep] : [idx, what === 'oil' ? x.kind : n, keep]); };
+    modal(T('Remove %s', x.name), `<p>${T('Take <b>%s</b> off <b>%s</b>. What should happen to it?', esc(x.name), esc(i.name))}</p>
+      ${i.count > 1 ? `<div class="note">${T('This stack has %s copies: it comes off all of them, and all go to the same place.', i.count)}</div>` : ''}`,
+      [{label: T('Cancel')}, {label: T('Destroy it'), cls: 'danger', fn: off(false)}, {label: T('Keep it in the inventory'), cls: 'primary', fn: off(true)}]);
+  });
+}
 async function drawItemColours(i) {
   const el = $('#invColours');
   if (!el) return;
@@ -1335,18 +1796,28 @@ async function itemInfoInto(el, kind, o = {}) {
   el.querySelector('.x').onclick = () => { localStorage.setItem('itemInfoHidden', '1'); itemInfoInto(el, kind, o); };
 }
 
+// what tells items with the same name apart (api._tell_apart)
+const apart = i => ((i.twin_skills || []).length ? ` · ${T('Skill')}: <b>${esc(i.twin_skills.join(', '))}</b>` : '') + (i.look ? ` · <b>${T('Look %s', i.look)}</b>` : '');
+const ofFaction = i => i.twin_faction ? ` · ${T('Faction')} <b>${esc(i.twin_faction)}</b>` : '';
 async function itemPicker(title, adding, onPick, startCat = 'All', mode = null) {
   // mode 'pattern' / 'seal': pick the SOURCE item of a new Pattern or Seal
   const all = (await cat('items')).filter(i => mode === 'pattern' ? i.pattern_ok : mode === 'seal' ? i.seal_ok : true);
   let f = {q: '', cat: startCat, sub: '', rar: -1, story: true, craft: false}, sel = null, q = 0, lv = 1, n = 1;
-  const subs = () => [...new Set(all.filter(i => f.cat === 'All' || i.category === f.cat).map(i => i.type_name).filter(Boolean))].sort();
+  const groups = GROUPS.filter(g => all.some(i => i.group === g));
+  // armour and helmets go by weight (user, 2026-12-28): basic, light, medium, heavy, then the rest; everything else by name
+  const weight = t => /Heavy/.test(t) ? 3 : /Medium/.test(t) ? 2 : /Light/.test(t) ? 1 : ['Armor', 'Helmet', 'HorseArmor'].includes(t) ? 0 : 4;
+  const subs = g => { const m = new Map(all.filter(i => i.group === g && i.type_name).map(i => [i.type_name, weight(i.type)]));
+    return [...m.keys()].sort((a, b) => m.get(a) - m.get(b) || a.localeCompare(b)); };
   const draw = () => {
     const t = f.q.toLowerCase();
-    const list = all.filter(i => (f.cat === 'All' || i.category === f.cat) && (!f.sub || i.type_name === f.sub) &&
-      (f.rar < 0 || i.rarity === f.rar) && (f.craft ? i.craft : !f.story || !i.story) && (!t || i.name.toLowerCase().includes(t) || i.id.toLowerCase().includes(t)
+    let list = all.filter(i => (f.cat === 'All' || i.group === f.cat) && (!f.sub || i.type_name === f.sub) &&
+      (f.rar < 0 || i.rarity === f.rar) && (f.craft ? i.craft : !f.story || !(i.story || i.npc)) && (!t || i.name.toLowerCase().includes(t) || i.id.toLowerCase().includes(t)
         || (mode === 'seal' && (i.seal_skills || []).some(x => x.toLowerCase().includes(t)))));
+    // the seal gives the skill only: helmets with the same name and skill give the same one, so one row is enough
+    // and the pattern gives the stats and the faction
+    if (mode) { const seen = new Set(); list = list.filter(i => { const k = [i.name, i.type, i.rarity, i.modded, ...(mode === 'seal' ? i.seal_skills : [i.pat])].join('|'); return !seen.has(k) && seen.add(k); }); }
     $('#ipList').innerHTML = list.slice(0, 300).map(i => `<div class="pi${sel && sel.id === i.id ? ' on' : ''}" data-id="${esc(i.id)}">${ico(i.icon)}
-      <div class="grow"><div class="r${i.rarity}">${esc(i.name)}${moddedTag(i.modded)}</div><div class="d">${esc(i.type_name || T(i.category))} · ${esc(rarName(i.rarity))}${mode === 'seal' && (i.seal_skills || []).length ? ` · ${T('Skill')}: <b>${esc(i.seal_skills.join(', '))}</b>` : ''}</div></div></div>`).join('') +
+      <div class="grow"><div class="r${i.rarity}">${esc(i.name)}${moddedTag(i.modded)}</div><div class="d">${esc(i.type_name || T(i.category))} · ${esc(rarName(i.rarity))}${mode === 'pattern' ? ofFaction(i) : mode ? '' : apart(i)}${mode === 'seal' && (i.seal_skills || []).length ? ` · ${T('Skill')}: <b>${esc(i.seal_skills.join(', '))}</b>` : ''}</div></div></div>`).join('') +
       (list.length > 300 ? `<p class="dim">${T('%s more, refine the filters.', list.length - 300)}</p>` : '') + (list.length ? '' : `<p class="dim">${T('Nothing found.')}</p>`);
     fillIcons($('#ipList'));
     $$('#ipList .pi').forEach(el => el.onclick = () => { sel = all.find(i => i.id === el.dataset.id); draw(); drawSel(); });
@@ -1354,7 +1825,7 @@ async function itemPicker(title, adding, onPick, startCat = 'All', mode = null) 
   const drawSel = () => {
     if (!sel) { $('#ipSel').innerHTML = `<span class="dim">${T('Pick an item.')}</span>`; return; }
     const gear = mode !== 'seal' && ['st.item.Weapon', 'st.item.Armor', 'st.item.Helmet'].includes(sel.cls), stack = !mode && sel.cls === 'st.Item';
-    $('#ipSel').innerHTML = `<div class="row">${ico(sel.icon)}<b class="r${sel.rarity}">${esc(sel.name)}</b><span class="dim">${esc(rarName(sel.rarity))}</span></div>
+    $('#ipSel').innerHTML = `<div class="row">${ico(sel.icon)}<b class="r${sel.rarity}">${esc(sel.name)}</b><span class="dim">${esc(rarName(sel.rarity))}${mode === 'pattern' ? ofFaction(sel) : mode ? '' : apart(sel)}</span></div>
       ${moddedNote(sel.modded)}
       ${adding ? `<div class="row" style="margin-top:8px">${gear ? `<span class="stars" id="ipStars">${[1, 2, 3].map(k => `<span data-k="${k}" class="${k <= q ? 'on' : ''}">★</span>`).join('')}</span>
         ${T('Level')} <input id="ipLv" type="number" min="1" max="16" value="${lv}" style="width:60px">` : ''}
@@ -1371,10 +1842,10 @@ async function itemPicker(title, adding, onPick, startCat = 'All', mode = null) 
     const b = $('#ipN'); if (b) b.oninput = () => n = +b.value;
   };
   modal(title, `<div class="row" style="margin-bottom:8px"><input id="ipQ" placeholder="${esc(mode === 'seal' ? T('Search by helmet or skill name') : T('Search'))}" class="grow">
-      <select id="ipCat">${CATS.map(c => `<option value="${c}" ${c === f.cat ? 'selected' : ''}>${T(c)}</option>`).join('')}</select>
+      <select id="ipCat">${['All', ...groups].map(c => `<option value="${c}" ${c === f.cat ? 'selected' : ''}>${T(c)}</option>`).join('')}</select>
       <select id="ipSub"></select>
       <select id="ipRar"><option value="-1">${T('Any rarity')}</option>${[0, 1, 2, 3].map(r => `<option value="${r}">${esc(rarName(r))}</option>`).join('')}</select>
-      <label><input type="checkbox" id="ipStory" checked> ${T('Hide story items')}</label>
+      <label title="${esc(T('Story items, and gear that only characters of the game wear: it cannot be obtained by playing.'))}"><input type="checkbox" id="ipStory" checked> ${T('Hide story and NPC items')}</label>
       <label title="${esc(T('Items made by crafting and not found in chests, shops, loot or rewards.'))}"><input type="checkbox" id="ipCraft"> ${T('Crafting only')}</label></div>
     <div class="plist" id="ipList" style="max-height:34vh;overflow:auto"></div><div class="box" id="ipSel" style="margin-top:10px;max-height:30vh;overflow:auto"></div>`,
     [{label: adding ? T('Close') : T('Cancel')}, {label: mode === 'pattern' ? T('Create Pattern') : mode === 'seal' ? T('Create Seal') : adding ? T('Add') : T('Replace'), cls: 'primary', fn: async () => {
@@ -1384,7 +1855,9 @@ async function itemPicker(title, adding, onPick, startCat = 'All', mode = null) 
       if (adding) { if (await doEdit('inv_add', [sel.id, q, lv, n])) toast(T('%s added.', sel.name)); return true; }
       await onPick(sel); return false;
     }}], true);
-  const fillSub = () => { $('#ipSub').innerHTML = `<option value="">${T('Any type')}</option>` + subs().map(s => `<option>${esc(s)}</option>`).join(''); };
+  const fillSub = () => { $('#ipSub').innerHTML = `<option value="">${T('Any type')}</option>` + (f.cat === 'All' && groups.length > 1
+    ? groups.map(g => `<optgroup label="${esc(T(g))}">${subs(g).map(s => `<option>${esc(s)}</option>`).join('')}</optgroup>`)
+    : (f.cat === 'All' ? groups : [f.cat]).flatMap(subs).map(s => `<option>${esc(s)}</option>`)).join(''); };
   fillSub();
   $('#ipQ').oninput = e => { f.q = e.target.value; draw(); };
   $('#ipCat').onchange = e => { f.cat = e.target.value; f.sub = ''; fillSub(); draw(); };
@@ -1396,7 +1869,113 @@ async function itemPicker(title, adding, onPick, startCat = 'All', mode = null) 
 }
 
 // ---------- Recruit
-const SOURCES = [['group', N('Map groups')], ['tavern', N('Taverns')], ['handed', N('Handed over')], ['estate', N('Estate')]];
+const SOURCES = [['new', N('Generate new companion')], ['animal', N('Generate animal companion')], ['tavern', N('Taverns')], ['stable', N('Stables')], ['handed', N('Handed over')], ['estate', N('Estate')], ['group', N('Map groups')]];
+const GENERATE = ['new', 'animal'];   // made from nothing, shown first
+// the Stables always have a Pony and a War Horse to make, by the game's own rules (core/recruit.py stable_unit)
+// the game's Willpower roll: 1 to max, up or down, never 0
+const willRoll = max => (Math.random() < 0.5 ? 1 : -1) * (1 + Math.floor(Math.random() * max));
+const otherRoll = (now, max) => { let n; do n = willRoll(max); while (n === now); return n; };   // a click always brings a new number
+const newSeed = () => Math.floor(Math.random() * 2 ** 31);
+S.stb = {kind: 'Pony', looks: {}, seed: newSeed(), r: null};
+async function loadStable(change) {
+  const b = S.stb, r = await api('stable', b.kind, b.looks[b.kind] || {}, change || {}, b.seed);
+  if (!r) return;
+  b.r = r;
+  const a = r.appearance;
+  b.looks[b.kind] = a.kind === 'pony' ? {tex: a.tex} : Object.fromEntries(['coatColor', 'coatPattern', 'patternColor', 'faceMark', 'legMark'].map(k => [k, a[k]]));
+  if (S.recSource === 'stable') { drawStable(); recFoot(); }
+}
+function drawStable() {
+  const b = S.stb, r = b.r;
+  if (!r) return;
+  $('#recMake').innerHTML = `<div class="rg"><div class="rgh"><b>${T('New animal')}</b><span class="dim">${T('level %s', r.level)}</span></div>
+    <div class="stb"><div class="row">${Object.entries(r.names).map(([k, n]) => `<button class="small${k === b.kind ? ' on' : ''}" data-stk="${k}">${esc(n)}</button>`).join('')}</div>
+    ${animalAppearanceHtml(r.appearance, 'stbPreview', true)}</div></div>`;
+  $$('#recMake [data-stk]').forEach(x => x.onclick = () => { if (x.dataset.stk === b.kind) return; b.kind = x.dataset.stk; b.seed = newSeed(); S.recPrev = null; loadStable(); });
+  animalWire(r.appearance, '#recMake', 'stbPreview', (k, v) => loadStable({[k]: v}));
+  if (S.recPrev != null) return;
+  $('#recRight').innerHTML = `<div class="row"><div><b>${esc(r.names[b.kind])}</b><div class="dim">${T('level %s', r.level)}</div></div></div>
+    <h2>${T('Traits')}</h2><div class="chips">${r.traits.map(t => `<span class="chip" title="${esc(t.desc || '')}">${ico(t.icon)}${esc(t.name)}</span>`).join('')}</div>
+    <div class="row" style="margin-top:10px"><button id="btnStbRoll" class="small">${T('Roll other traits')}</button></div>
+    <p class="dim" style="font-size:12px">${T("Made by the game's own rules for its stables: the level follows your troop, the traits are drawn as the game draws them. Here it is free of charge. Name, level, attributes and traits can be changed afterwards in its own tabs.")}</p>`;
+  $('#btnStbRoll').onclick = () => { b.seed = newSeed(); loadStable(); };
+  fillIcons($('#recRight'));
+}
+// Generate new companion: a human unit that did not exist, by the game's rules for its recruits (core/recruit.py human_unit).
+// name, level and Willpower roll are null while the player has not chosen them: they then follow the roll
+S.mk = {kind: null, seed: newSeed(), state: {}, name: null, level: null, will: null, r: null};
+async function loadHuman(change) {
+  const m = S.mk, r = await api('human', m.kind, m.seed, m.state, change || {});
+  if (!r) return;
+  m.r = r; m.kind = r.kind; m.state = {woman: r.woman, look: r.look};
+  if (S.recSource === 'new') { drawHuman(); recFoot(); }
+}
+const mkName = () => S.mk.name ?? S.mk.r.names[S.mk.r.woman ? 1 : 0];
+const mkLevel = () => Math.min(S.mk.level ?? S.mk.r.level, S.mk.r.top);
+const mkWill = m => m.will ?? m.r.will.roll;
+const mkClass = m => m.r.kinds.find(k => k.id === m.r.kind);
+// the class of the unit being made, picked as in Change class
+async function pickMade(m, title, filters, reload) {
+  const ok = new Set(m.r.kinds.map(k => k.id));
+  const rows = (await cat('classes')).filter(c => ok.has(c.id)).map(c => Object.assign({}, c, {icon: 'class:' + c.id,
+    extra: c.group === 'faction' ? `<span class="badge">${esc(c.factions[0])}</span>` : ''}));
+  picker(title, rows, c => { m.kind = c.id; reload(); }, {okLabel: T('Choose'), kind: 'cls', filters,
+    detail: c => `${ico('class:' + c.id)} <b>${esc(c.name)}</b>${moddedNote(c.modded, 'cls')}
+      ${c.factions.length ? `<div class="dim">${T('Fielded by: %s', esc(c.factions.join(', ')))}</div>` : ''}
+      ${c.group === 'faction' ? treeNote(m.r.kinds.find(k => k.id === c.id), m.r.freed) : ''}`});
+}
+// a faction class joins as a recruited prisoner of its faction (core/classrules.py home_tree)
+const treeNote = (k, freed) => k.tree ? `<div class="note">${T('An enemy class: it comes with the prisoner skill tree of its faction, <b>%s</b>, and the trait <b>%s</b>. As in the game, a recruited prisoner cannot become a Horseman.', esc(k.tree), esc(freed))}</div>`
+  : `<div class="note">${T('An enemy class: it has no player skill tree of its own. Use a recruited-prisoner tree to give it one.')}</div>`;
+const mkHead = (m, title, name, level) => `<div class="rgh"><b>${title}</b></div>
+    <div class="stb"><div class="mkid"><span class="dim">${T('Class')}</span><button id="mkClass" class="mkclass">${mkClass(m).group === 'animal' ? ico('class:' + m.r.kind) : ''}<b>${esc(mkClass(m).name)}</b><span class="dim">${T('Change…')}</span></button>
+    <span class="dim">${T('Name')}</span><input id="mkName" value="${esc(name)}" maxlength="40" aria-label="${esc(T('Name'))}">
+    <span class="dim">${T('Level')}</span>${stepper(level, 'mklevel')}
+    <span class="dim">${T('Willpower roll')}</span><span class="mkwill" title="${esc(T('The game draws 1 to %s, up or down, for a unit offered for hire, and adds it to the Willpower of the class.', m.r.will.max))}"><b>${(mkWill(m) > 0 ? '+' : '−') + Math.abs(mkWill(m))}</b><button id="mkWill">${T('Willpower reroll')}</button>${m.r.will.base == null ? '' : `<span class="dim">${T('Willpower %s', m.r.will.base + mkWill(m))}</span>`}</span></div>`;
+const mkRandom = () => `<button id="btnMkRoll" class="mkroll" title="${esc(T('Draws everything again except the class. A name, level or Willpower roll you chose stays.'))}">${T('Randomise')}</button>`;
+// what the game's rules drew for the unit: only to look at here
+const mkInfo = (r, human) => `<div class="mklater">${human ? T('<b>For information only.</b> This is what the unit starts with. You can change all of it later in the Companions tab: traits in <b>Traits</b>, profession and salary in <b>Main</b>.')
+      : T('<b>For information only.</b> This is what the animal starts with. You can change it later in the Companions tab, under <b>Traits</b>.')}</div>
+    <h2>${T('Traits')}</h2><div class="chips">${r.traits.map(t => `<span class="chip" title="${esc(t.desc || '')}">${ico(t.icon)}${esc(t.name)}</span>`).join('') || `<span class="dim">${T('None.')}</span>`}</div>
+    ${human ? `<h2>${T('Profession')}</h2><div class="chips">${r.job ? `<span class="chip">${ico(r.job.icon)}${esc(r.job.name)}</span>` : `<span class="dim">${T('None')}</span>`}</div>
+    <h2>${T('Base salary')}</h2><div>${r.salary}</div>` : ''}`;
+function mkWire(m, title, filters, reload, draw, level) {
+  $('#mkClass').onclick = () => pickMade(m, title, filters, reload);
+  $('#mkName').oninput = e => { m.name = e.target.value; recFoot(); };
+  $$('#recMake [data-step=mklevel]').forEach(b => b.onclick = () => { m.level = Math.max(1, Math.min(m.r.top, level() + +b.dataset.d)); draw(); });
+  $('#mkWill').onclick = () => { m.will = otherRoll(mkWill(m), m.r.will.max); draw(); };
+  $('#btnMkRoll').onclick = () => { m.seed = newSeed(); m.state = {}; reload(); };
+  fillIcons($('#recMake')); fillIcons($('#recRight'));
+}
+function drawHuman() {
+  const m = S.mk, r = m.r;
+  if (!r) return;
+  $('#recMake').innerHTML = `<div class="rg">${mkHead(m, T('Generate new companion'), mkName(), mkLevel())}
+    ${humanAppearanceHtml(r.appearance, 'mkPreview', mkRandom())}</div></div>`;
+  $('#recRight').innerHTML = mkInfo(r, true) + (mkClass(m).group === 'faction' ? treeNote(mkClass(m), m.r.freed) : '') +
+    `<p class="dim" style="font-size:12px">${T("Made by the game's own rules for its recruits. The unit joins without equipment: give it some from the troop's chest in the game.")}</p>`;
+  mkWire(m, T('Choose the class'), [{label: T('Base classes'), test: c => c.group === 'base'},
+    {label: T('Faction enemies'), test: c => c.group === 'faction'}, {label: T('All'), test: () => true}], () => loadHuman(), drawHuman, mkLevel);
+  humanWire(r.appearance, '#recMake', 'mkPreview', c => loadHuman(c));
+}
+// Generate animal companion: the same without the appearance (user 2026-12-29)
+S.ma = {kind: null, seed: newSeed(), name: null, level: null, will: null, r: null};
+async function loadAnimal() {
+  const m = S.ma, r = await api('animal', m.kind, m.seed);
+  if (!r) return;
+  m.r = r; m.kind = r.kind;
+  if (S.recSource === 'animal') { drawAnimal(); recFoot(); }
+}
+const maName = () => S.ma.name ?? S.ma.r.name;
+const maLevel = () => Math.min(S.ma.level ?? S.ma.r.level, S.ma.r.top);
+function drawAnimal() {
+  const m = S.ma, r = m.r;
+  if (!r) return;
+  $('#recMake').innerHTML = `<div class="rg">${mkHead(m, T('Generate animal companion'), maName(), maLevel())}
+    ${mkRandom()}${r.coat ? `<p class="dim" style="font-size:12px">${T('The coat is drawn at random. To choose it, use Stables, or change it later in the Main tab.')}</p>` : ''}</div></div>`;
+  $('#recRight').innerHTML = mkInfo(r, false) + `<p class="dim" style="font-size:12px">${T("Made by the game's own rules. The class's own trait always comes with it.")}</p>`;
+  mkWire(m, T('Choose the animal'), [], loadAnimal, drawAnimal, maLevel);
+}
 async function loadRec() {
   if (!S.state) return;
   const r = await api('candidates');
@@ -1404,6 +1983,9 @@ async function loadRec() {
   for (const uid of [...S.recSel]) if (!S.rec.some(c => c.uid === uid)) S.recSel.delete(uid);
   if (!S.cat.trees) await cat('trees');
   drawRec();
+  if (S.recSource === 'stable') await loadStable();   // the level follows the troop
+  if (S.recSource === 'new') await loadHuman();
+  if (S.recSource === 'animal') await loadAnimal();
 }
 function recFiltered() {
   const o = S.recOpts, t = $('#recSearch').value.toLowerCase();
@@ -1412,8 +1994,22 @@ function recFiltered() {
     (!t || [c.name, c.class_name, c.where, c.who, c.region].some(x => (x || '').toLowerCase().includes(t))));
 }
 function drawRec() {
-  $('#recSources').innerHTML = SOURCES.map(([k, l]) => `<button class="small${k === S.recSource ? ' on' : ''}" data-s="${k}">${T(l)} (${S.rec.filter(c => c.source === k).length})</button>`).join('');
-  $$('#recSources button').forEach(b => b.onclick = () => { S.recSource = b.dataset.s; S.recSel.clear(); drawRec(); });
+  $('#recSources').innerHTML = SOURCES.map(([k, l]) => `<button class="small${k === S.recSource ? ' on' : ''}" data-s="${k}">${T(l)}${(n => (k === 'stable' || GENERATE.includes(k)) && !n ? '' : ` (${n})`)(S.rec.filter(c => c.source === k).length)}</button>`).join('');
+  $$('#recSources button').forEach(b => b.onclick = () => {
+    const was = S.recSource;
+    S.recSource = b.dataset.s; $('#recScroll').scrollTop = 0; S.recSel.clear();
+    if (was !== S.recSource) { S.recPrev = null; $('#recRight').innerHTML = `<div class="empty">${T('Pick a unit to see it.')}</div>`; }
+    drawRec();
+    if (S.recSource === 'stable') loadStable();
+    if (S.recSource === 'new') loadHuman();
+    if (S.recSource === 'animal') loadAnimal();
+  });
+  const stable = S.recSource === 'stable', make = stable || GENERATE.includes(S.recSource), sale = S.rec.some(c => c.source === 'stable');
+  $('#recMake').classList.toggle('hidden', !make);
+  if (!make) $('#recMake').innerHTML = '';
+  $('#recList').classList.toggle('hidden', make && !(stable && sale));
+  $('#recSearch').classList.toggle('hidden', make);
+  $('#recCount').classList.toggle('hidden', make);
   const o = S.recOpts;
   const cb = (k, l) => `<label><input type="checkbox" data-o="${k}" ${o[k] ? 'checked' : ''}> ${T(l)}</label>`;
   let opts = '';
@@ -1423,7 +2019,10 @@ function drawRec() {
     <label><input type="radio" name="hand" data-hand="0" ${!o.prisoner ? 'checked' : ''}> ${T('Return as Companion')}</label>
     ${!o.prisoner ? `<select id="recTree"><option value="">${T('Keep the current tree')}</option>${(S.cat.trees || []).map(t => `<option value="${esc(t.id)}" ${t.id === o.tree ? 'selected' : ''}>${T('Prisoner tree: %s', esc(t.name))}</option>`).join('')}</select>` : ''}
     <span class="dim" style="font-size:12px">${T('A town keeps a handed-over prisoner 1 to 3 days.')}</span>`;
-  if (S.recSource === 'tavern') opts = `<span class="dim" style="font-size:12px">${T('Units for hire where the troop is now (taverns, stables).')}</span>`;
+  if (S.recSource === 'tavern') opts = `<span class="dim" style="font-size:12px">${T('Units for hire where the troop is now.')}</span>`;
+  if (stable) opts = `<span class="dim" style="font-size:12px">${sale ? T('Make a new animal, or tick one that is for sale where the troop is now.') : T('Make a new animal with the coat you want.')}</span>`;
+  if (S.recSource === 'new') opts = `<span class="dim" style="font-size:12px">${T('Make a new companion: pick the class, name, level and looks.')}</span>`;
+  if (S.recSource === 'animal') opts = `<span class="dim" style="font-size:12px">${T('Make a new animal: pick the class, name and level.')}</span>`;
   if (S.recSource === 'estate') opts = `<span class="dim" style="font-size:12px">${T('Units left at the estate.')}</span>`;
   $('#recOpts').innerHTML = opts;
   $$('#recOpts [data-o]').forEach(x => x.onchange = () => { o[x.dataset.o] = x.checked; drawRec(); });
@@ -1460,6 +2059,18 @@ function recFoot() {
   $('#btnRecruit').disabled = !sel.length;
   $('#btnRecruit').textContent = sel.length ? T('Recruit %s to the troop', sel.length) : T('Recruit');
   $('#recPicked').textContent = sel.length ? T('%s picked', sel.length) : T('Tick units to recruit them.');
+  if (S.recSource === 'stable' && !sel.length) {   // nothing ticked: the button brings in the new animal
+    const r = S.stb.r;
+    $('#btnRecruit').disabled = !r;
+    if (r) $('#btnRecruit').textContent = T('Recruit this %s', r.names[r.kind]);
+    $('#recPicked').textContent = '';
+  }
+  if (GENERATE.includes(S.recSource)) {
+    const m = S.recSource === 'new' ? S.mk : S.ma, r = m.r;
+    $('#btnRecruit').disabled = !r || !(m === S.mk ? mkName() : maName()).trim();
+    if (r) $('#btnRecruit').textContent = T('Recruit this %s', mkClass(m).name);
+    $('#recPicked').textContent = '';
+  }
 }
 async function recPreview(uid) {
   S.recPrev = uid;
@@ -1480,6 +2091,25 @@ async function recPreview(uid) {
 }
 $('#btnRecruit').onclick = async () => {
   const sel = S.rec.filter(c => S.recSel.has(c.uid));
+  if (!sel.length && S.recSource === 'stable' && S.stb.r) {
+    const b = S.stb, name = b.r.names[b.kind];
+    if (await doEdit('stable', [b.kind, b.looks[b.kind], b.seed])) { b.seed = newSeed(); await loadStable(); toast(T('%s joined the troop.', name)); }
+    return;
+  }
+  if (S.recSource === 'new' && S.mk.r) {
+    const m = S.mk, name = mkName().trim();
+    if (await doEdit('human', [m.kind, {woman: m.r.woman, name, level: mkLevel(), look: m.r.look, will: mkWill(m)}, m.seed])) {
+      Object.assign(m, {seed: newSeed(), state: {}, name: null, will: null}); await loadHuman(); toast(T('%s joined the troop.', name));
+    }
+    return;
+  }
+  if (S.recSource === 'animal' && S.ma.r) {
+    const m = S.ma, name = maName().trim();
+    if (await doEdit('animal', [m.kind, {name, level: maLevel(), will: mkWill(m)}, m.seed])) {
+      Object.assign(m, {seed: newSeed(), name: null, will: null}); await loadAnimal(); toast(T('%s joined the troop.', name));
+    }
+    return;
+  }
   if (!sel.length) return;
   const o = S.recOpts;
   const steps = sel.map(c => ['recruit', [c.uid, c.source === 'group' ? o.cut : true, c.source === 'handed' && o.prisoner,

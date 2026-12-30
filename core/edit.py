@@ -13,6 +13,7 @@ from i18n import tr
 import datetime
 import os
 import shutil
+import time
 
 import hxs
 import wtsave
@@ -51,6 +52,7 @@ class Session:
         self.new_uids = set()
         self.gone = set()
         self.log = []
+        self.me = None          # uid of the player whose company is edited (co-op saves); None = the save's own
         self._next = max(save.objs) + 1
 
     # ---------- graph helpers
@@ -58,6 +60,16 @@ class Session:
         if x is None:
             return None
         return self.objs[x.uid] if isinstance(x, hxs.Ref) else x
+
+    def players(self):
+        """Every player of the save: one, or up to four in a co-op save (GameState.players)."""
+        out = [self.obj(p) for p in self.g.root.get('players') or []]
+        main = self.obj(self.g.root['player'])
+        return out if main is None or any(p is main for p in out) else [main] + out
+
+    def player(self):
+        """The ent.Player whose units and inventory are edited."""
+        return self.objs[self.me] if self.me in self.objs else self.obj(self.g.root['player'])
 
     def get(self, o, field):
         return o.f[field].v
@@ -145,22 +157,57 @@ class Session:
         return bool(self.log)
 
 
-def backup_and_write(save, new_body, backup_dir=None):
-    """Copy the save (and meta.sav) to a time-stamped backup, write the new body to a temporary file next to the
-    save, read it back, and only then put it in place of the save (os.replace, all at once): a crash or power cut
-    while writing leaves the original save whole. Returns the backup path."""
-    folder = os.path.dirname(os.path.abspath(save.path))
+def make_backup(path, backup_dir=None):
+    """Copy a save (and meta.sav) to a time-stamped backup; returns its path."""
+    folder = os.path.dirname(os.path.abspath(path))
     backup_dir = backup_dir or os.path.join(folder, 'chareditor_backups')
-    stamp = datetime.datetime.now().strftime('%Y-%m-%d_%H-%M-%S')
-    dst = os.path.join(backup_dir, '%s_%s' % (stamp, os.path.basename(save.path)))
+    while True:
+        stamp = datetime.datetime.now().strftime('%Y-%m-%d_%H-%M-%S')
+        dst = os.path.join(backup_dir, '%s_%s' % (stamp, os.path.basename(path)))
+        if not os.path.exists(dst):
+            break
+        time.sleep(0.2)    # two in the same second: never write over a backup
     try:
         os.makedirs(backup_dir, exist_ok=True)
-        shutil.copy2(save.path, dst)
+        shutil.copy2(path, dst)
         meta = os.path.join(folder, 'meta.sav')
         if os.path.exists(meta):
             shutil.copy2(meta, dst + '.meta.sav')
     except OSError as ex:
         raise Refuse(tr('cannot make the backup (%s); the save was not changed', ex.strerror or ex))
+    return dst
+
+
+def restore_backup(src, path):
+    """Put a backup back as the save `path`. The backup is read whole first, and the save that is there now gets a
+    backup of its own, so this can be undone too. Only the save: meta.sav is shared by every campaign (tutorials seen,
+    regions unlocked), and an old copy would take back what was unlocked since. Returns the new backup's path or None."""
+    try:
+        head, meta, sig, body = wtsave.load(src)
+        hxs.Walk(body).run()
+    except Exception as ex:
+        raise Refuse(tr('this backup cannot be read (%s); nothing was changed', getattr(ex, 'strerror', None) or tr('the file is damaged')))
+    bak = make_backup(path) if os.path.exists(path) else None
+    tmp = path + '.chareditor.tmp'
+    try:
+        shutil.copyfile(src, tmp)    # not copy2: a save restored now is the newest one in the game's list
+        os.replace(tmp, path)
+    except OSError as ex:
+        raise Refuse(tr('cannot write the save (%s); the save was not changed', ex.strerror or ex))
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+    return bak
+
+
+def backup_and_write(save, new_body, backup_dir=None):
+    """Copy the save (and meta.sav) to a time-stamped backup, write the new body to a temporary file next to the
+    save, read it back, and only then put it in place of the save (os.replace, all at once): a crash or power cut
+    while writing leaves the original save whole. Returns the backup path."""
+    dst = make_backup(save.path, backup_dir)
     tmp = save.path + '.chareditor.tmp'
     try:
         wtsave.save(tmp, save.head, save.meta, new_body)

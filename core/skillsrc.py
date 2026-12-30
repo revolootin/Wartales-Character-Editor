@@ -172,6 +172,8 @@ RISKY = {
     # tied to one boss
     'ThrillOfTheTrack', 'KogoTargetPassive', 'ToroTargetPassive', 'RatMaster', 'DisturbedMind',
     'GlimmersOfMortality', 'PackLeader', 'BossPitG2_Passif',
+    # its Area of Power checks the class: only Kogo and Toro gain from it (user, 2026-12-26)
+    'ForGlory',
     # Horseman: the Horseman tree is left out (KEEP) and the rider's Dismount too; the Horseman tab is read only
     'Horse_Dismount',
     # tied to one fight's scenery (Lisbeth's gases, a Pit status, Adelbarth, Pit light/dark)
@@ -215,6 +217,23 @@ CLASS_ONLY = {'Ragnarok': 'WolfFierce'}
 # Prisoner tree skills the game ties to the captured flags (st.Unit.get_isCaptured: WasCaptured / FromGuardCulprit):
 # Craftsman (isInArmy) and Faction Tactics (getPrisonerSkill) do not work on any other unit (user 2026-12-19).
 CAPTURED_ONLY = {'S_Captured_5_1', 'S_Captured_12_0'}
+PRISONER_FALLBACK = 'S_Captured_12_Fallback'   # Resilience
+
+
+def prisoner_passives(gd, was_type):
+    """[(skill, row)]: the faction skills in the tree of a recruited prisoner, as the game adds them
+    (st.Unit.getPrisonerBaseSkills, UnitClassData.iterUpgradeSkills): the passives of the pattern of the unit's
+    wasType that are marked availableForPrisoner (the noble guards have two that are not), Resilience when the
+    pattern has none, at the levels of the constant PrisonerBaseSkillLevels (5 and 10)."""
+    levels = next((c.get('values') or [] for c in gd.lines('constant') if c.get('id') == 'PrisonerBaseSkillLevels'), [])
+    levels = [int(v.get('value') or 0) for v in levels] or [5, 10]
+    pat = ((gd.group_types.get(was_type) or {}).get('props') or {}).get('pattern')
+    ps = (gd.patterns.get(pat) or {}).get('passiveSkills')
+    if ps is None:
+        sk = [PRISONER_FALLBACK] if PRISONER_FALLBACK in gd.skills else []
+    else:
+        sk = [p['skill'] for p in ps if p.get('skill') and p.get('availableForPrisoner')]
+    return list(zip(sk, levels))
 
 
 STANCE = re.compile(r'AttackStance|DefenseStance|canUse(?:Attack|Defense)Stance|isStanceAttack|newStance')

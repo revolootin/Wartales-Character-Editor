@@ -8,12 +8,25 @@ A friendly save editor for [Wartales](https://store.steampowered.com/app/1527950
 best archer was born with the traits of a turnip. Perhaps you simply believe that a bear would make a fine colleague.
 This editor opens your save, lets you put matters right, and closes the door quietly behind it.
 
+## What's new in 1.2
+
+- **New companions and animals:** made by the rules of the game, with the class and looks you choose.
+- **Ranks and the Horseman class:** promote, demote, or simply provide a horse.
+- **Equipment:** see what every unit wears.
+- **Oils, armour layers and Seals:** add them to the pieces in the party chest.
+- **Wanted and Happiness:** forgiven, and cheered up.
+- **Support info:** one click gathers what I need to help you.
+
+The full list is in the [release notes](../../releases).
+
 ## What you can edit
 
-- **Companions:** name, title, level, attributes, wages, profession, status, traits, relationships, class, skills and
-  appearance, with a live 3D preview.
-- **Resources:** Krowns, Influence, the party chest and the camp banner, including an icon made from your own picture.
-- **Recruit:** people and animals from the map, the taverns or the estate.
+- **Companions:** name, title, rank, origin, level, attributes, wages, profession, status, traits, relationships, class,
+  skills, the Horseman class, equipment and appearance, with a live 3D preview.
+- **Resources:** Krowns, Influence, Happiness, Valour Points, Wanted, the party chest and the camp banner, including an
+  icon made from your own picture.
+- **Recruit:** people and animals from the map, the taverns, the stables or the estate, or new ones made by the rules of
+  the game.
 
 | Class and skills | Appearance |
 |---|---|
@@ -38,6 +51,9 @@ the cautions and how to go back to a backup.
 
 - Every save is copied before it is changed, and checked as a whole before anything is written.
 - Save stays off while the game is open.
+- It is made for the current version of Wartales. Updates of the game are free, so please play the latest one.
+- **Support info** gathers the versions and the last error in a text without names, ready to paste into an
+  [issue](../../issues).
 - Read the warnings: the editor lets you do things the game never would.
 - It works offline and sends nothing anywhere.
 - It includes no file from the game. Names, texts and pictures are read from your own installation.

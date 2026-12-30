@@ -2,15 +2,19 @@
 
 Pieces, as the game names them: chars/Basemesh/ModelFace<face+1>[W].fbx (head and body, skinned, bind pose drawn as
 is), chars/Hair/Hair<hair+1>[W].fbx (not skinned: the game hangs it on the head joint) and chars/Hair/Beard<beard+1>.fbx
-(skinned, men only). Only the part of the body around the head is sent. Colours are an approximation of the game's
-shaders: hair and beard textures are grey and get the hair colour; the skin texture is tinted toward the skin colour.
+(skinned, men only). Only the part of the body around the head is sent, with the three textures of each material
+(colour, relief, gloss); ui/preview3d.js draws them with the game's own formulas.
 """
 import io
 import math
+import re
+import struct
 
 import hmd
 
 HEAD_JOINT = 'JNT_HeadJ'
+FEATURE_JOINT = re.compile(r'F\d\dJ$')   # JNT_ChinF01J, JNT_lMustacheF07J... (F + the face's number)
+STILL = ([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], [0.0, 0.0, 0.0])
 CROP_BELOW = 0.20   # metres under the head joint kept (neck; the shoulders would show the bare chest)
 # How the game hangs the hair on the head joint: chars/Prefabs/Prefab_[W]<prefab>.prefab (HBSON), object "Hair",
 # following JNT_HeadJ, rotationX 90 rotationZ -90. The hair model's own rotation comes first (most hairs carry a
@@ -20,7 +24,7 @@ CROP_BELOW = 0.20   # metres under the head joint kept (neck; the shoulders woul
 #   SS: none; WSS: x 0.01 y 0.002; SS_2 (Belerion faces): x 0.01 scaleX 0.96; WSS_2: x 0.02.
 HAIR_PLACE = {('SS', False): ((0.0, 0.0, 0.0), 1.0), ('SS', True): ((0.0, -0.01, -0.002), 1.0),
               ('SS_2', False): ((0.0, -0.01, 0.0), 0.96), ('SS_2', True): ((0.0, -0.02, 0.0), 1.0)}
-TEX_SIZE = 512
+TEX_SIZE = 1024
 
 # War horses (troop list portrait): chars/WarHorse/Model.fbx in bind pose, only the head and the front of the neck.
 # The game's coat (ent.HorseView.applyAnimalSkin + prefab.HorseShader) is one texture array; the save's skinData
@@ -72,7 +76,7 @@ class Preview:
             self._models[path] = (b, hmd.read(b)) if b else None
         return self._models[path]
 
-    def _meshes(self, path, crop=None, tint=None, turn=None, crop_axis=None):
+    def _meshes(self, path, crop=None, tint=None, turn=None, crop_axis=None, source=False):
         m = self._model(path)
         if m is None:
             return []
@@ -121,33 +125,84 @@ class Preview:
                 else:
                     t = 'skin' if 'basemesh' in low else 'none'
                 out.append({'positions': P, 'normals': N, 'uvs': U, 'indexes': [remap[v] for v in idx],
-                            'texture': tex or None, 'tint': t, 'alpha': tint == 'hair'})
+                            'texture': tex or None, 'normal': mat.get('normal') or None,
+                            'props': mat.get('specular') or None, 'tint': t, 'alpha': tint == 'hair'})
+                if source:   # where each vertex came from, for the skinning
+                    out[-1].update(vertices=used, geometry=mod['geometry'])
         return out
 
-    def _head_bind(self, path):
-        """(rotation, translation) of the head joint's inverse bind in a skinned model, or None."""
+    def _joints(self, path):
         m = self._model(path)
-        joints = next((x['skin']['joints'] for x in m[1]['models'] if x.get('skin')), []) if m else []
-        tp = next((j['transpos'] for j in joints if j['name'] == HEAD_JOINT and 'transpos' in j), None)
-        return (_qmat(*tp['quat']), tp['pos']) if tp else None
+        return next((x['skin']['joints'] for x in m[1]['models'] if x.get('skin')), []) if m else []
 
-    def _to_face(self, path, meshes):
-        """A beard hangs on the head joint by its own bind pose. Beard 21 was modelled turned 90 degrees from the faces
-        (its bind pose undoes that in game), so every beard goes through the joint into the faces' space."""
-        a, b = self._head_bind(path), self._head_bind('chars/Basemesh/ModelFace1.fbx')
-        if not a or not b or max(abs(a[0][i][k] - b[0][i][k]) for i in range(3) for k in range(3)) < 0.01:
-            return meshes
-        (ra, ta), (rb, tb) = a, b
+    @staticmethod
+    def _joint_place(joints, j):
+        """(rotation, position) of a joint in the mesh space (row vectors: point x rotation + position). The joints
+        of a face's features stand where their parent joint puts them, as in the game: some have no bind pose, and in
+        faces 5 and 14 it is up to 2 cm away from the place the game uses."""
+        if 'transpos' in j and not FEATURE_JOINT.search(j['name']):
+            r = _qmat(*j['transpos']['quat'])
+            return [[r[k][i] for k in range(3)] for i in range(3)], _joint_bind_pos(j)
+        r, t = _qmat(*j['position']['quat']), j['position']['pos']
+        if j['parent'] < 0:
+            return r, list(t)
+        pr, pt = Preview._joint_place(joints, joints[j['parent']])
+        return ([[sum(r[i][k] * pr[k][n] for k in range(3)) for n in range(3)] for i in range(3)],
+                [sum(t[k] * pr[k][n] for k in range(3)) + pt[n] for n in range(3)])
 
-        def turned(vals, move):
-            out = []
-            for n in range(0, len(vals), 3):
-                v = vals[n:n + 3]
-                q = [sum(v[i] * ra[i][k] for i in range(3)) + (ta[k] - tb[k] if move else 0) for k in range(3)]
-                out.extend(round(sum(q[k] * rb[i][k] for k in range(3)), 4) for i in range(3))
-            return out
+    def _beard(self, path, face):
+        """A beard's meshes on a face. Every beard was modelled on face 1 and is skinned to its head, jaw, chin,
+        cheek and moustache joints (JNT_ChinF01J...). The game (ent.UnitView.applySkin + gfx.SubSkin.linkFollow) makes
+        each of them follow the joint of the same name in the unit's own face, F01 becoming F<face>; so does this."""
+        meshes = self._meshes(path, tint='hair', source=True)
+        mine = self._joints(path)
+        theirs = self._joints('chars/Basemesh/ModelFace%d.fbx' % (face + 1)) or self._joints('chars/Basemesh/ModelFace1.fbx')
+        named = {j['name']: j for j in theirs}
+        move = {}   # bind number -> (rotation, offset) from the beard's mesh space to the face's
+        for j in mine:
+            if 'transpos' not in j:
+                continue
+            to = named.get(j['name']) or named.get('%sF%02d%s' % (j['name'][:-4], face + 1, j['name'][-1])) or named.get(HEAD_JOINT)
+            if to is None:
+                continue
+            ra, ta = _qmat(*j['transpos']['quat']), j['transpos']['pos']
+            rb, pb = self._joint_place(theirs, to)
+            move[j['bind']] = ([[sum(ra[i][k] * rb[k][n] for k in range(3)) for n in range(3)] for i in range(3)],
+                               [sum(ta[k] * rb[k][n] for k in range(3)) + pb[n] for n in range(3)])
+        return self._skinned(path, meshes, move)
+
+    def _face(self, path, crop):
+        """A face's meshes. Its feature joints rest where the game puts them (see _joint_place), which moves the skin
+        a little in the faces where that is not the place they were modelled at (5 and 14)."""
+        joints, move = self._joints(path), {}
+        for j in joints:
+            if 'transpos' in j and FEATURE_JOINT.search(j['name']):
+                a, b = _joint_bind_pos(j), self._joint_place(joints, j)[1]
+                if max(abs(a[n] - b[n]) for n in range(3)) > 0.004:
+                    move[j['bind']] = (STILL[0], [b[n] - a[n] for n in range(3)])
+        return self._skinned(path, self._meshes(path, crop=crop, source=True), move)
+
+    def _skinned(self, path, meshes, move):
+        """Moves the vertices with their joints: move = {bind number: (rotation, offset)}; other joints stay still."""
+        b, h = self._model(path)
+        weights = {m['geometry']: hmd.skin_weights(b, h, m['geometry']) for m in h['models'] if m['geometry'] >= 0}
         for x in meshes:
-            x['positions'], x['normals'] = turned(x['positions'], True), turned(x['normals'], False)
+            w = weights[x.pop('geometry')]
+            P, N = x['positions'], x['normals']
+            for n, v in enumerate(x.pop('vertices')):
+                if not any(bind in move for bind, k in w[v]):
+                    continue
+                p, q = P[n * 3:n * 3 + 3], N[n * 3:n * 3 + 3]
+                np, nq = [0.0] * 3, [0.0] * 3
+                for bind, k in w[v]:
+                    r, t = move.get(bind, STILL)
+                    for c in range(3):
+                        np[c] += k * (p[0] * r[0][c] + p[1] * r[1][c] + p[2] * r[2][c] + t[c])
+                        if q:
+                            nq[c] += k * (q[0] * r[0][c] + q[1] * r[1][c] + q[2] * r[2][c])
+                P[n * 3:n * 3 + 3] = [round(c, 4) for c in np]
+                if q:
+                    N[n * 3:n * 3 + 3] = [round(c, 3) for c in nq]
         return meshes
 
     def piece(self, kind, woman, n, face=None):
@@ -162,7 +217,7 @@ class Preview:
             joints = next((m['skin']['joints'] for m in fm[1]['models'] if m.get('skin')), [])
             hj = next((j for j in joints if j['name'] == HEAD_JOINT and 'transpos' in j), None)
             head = _joint_bind_pos(hj) if hj else [0.0, 1.58, 0.0]
-            return {'meshes': self._meshes(path, crop=head[1] - CROP_BELOW), 'head': [round(v, 4) for v in head]}
+            return {'meshes': self._face(path, head[1] - CROP_BELOW), 'head': [round(v, 4) for v in head]}
         if kind == 'hair':
             path = 'chars/Hair/Hair%d%s.fbx' % (n + 1, w)
             if self._model(path) is None:
@@ -172,7 +227,7 @@ class Preview:
             return {'meshes': self._meshes(path, tint='hair', turn=place)}
         if kind == 'beard':
             path = 'chars/Hair/Beard%d.fbx' % (n + 1)
-            return {'meshes': self._to_face(path, self._meshes(path, tint='hair'))}
+            return {'meshes': self._beard(path, face or 0)}
         raise ValueError('unknown piece %s' % kind)
 
     def animal(self, look, body=False):
@@ -265,8 +320,22 @@ class Preview:
             out = Image.composite(c, out, mk)
             out.putalpha(a)   # the mane keeps its strands
         o = io.BytesIO()
-        out.save(o, 'PNG')
+        out.save(o, 'PNG', compress_level=1)
         return o.getvalue()
+
+    def dds(self, path):
+        """The texture as the game ships it (DXT1 / DXT5 with its smaller copies), without the copies over TEX_SIZE:
+        the graphics card reads it as it is. None when it is of another kind."""
+        b = None if ':' in path else self.gd._asset(path)
+        if not b or b[:4] != b'DDS ' or b[84:88] not in (b'DXT1', b'DXT5'):
+            return None
+        h, w = struct.unpack('<II', b[12:20])
+        mips, block, at = struct.unpack('<I', b[28:32])[0], 8 if b[84:88] == b'DXT1' else 16, 128
+        while max(w, h) > TEX_SIZE and mips > 1:
+            at += max(1, (w + 3) // 4) * max(1, (h + 3) // 4) * block
+            w, h, mips = max(1, w // 2), max(1, h // 2), mips - 1
+        head = b[:12] + struct.pack('<II', h, w) + b[20:28] + struct.pack('<I', mips) + b[32:128]
+        return bytes(head) + b[at:]
 
     def texture(self, path):
         """PNG bytes of a model texture, downscaled to TEX_SIZE (the game ships 1K-4K ones)."""
@@ -283,6 +352,6 @@ class Preview:
                 if max(im.size) > TEX_SIZE:
                     im = im.resize((TEX_SIZE, TEX_SIZE), Image.LANCZOS)
                 o = io.BytesIO()
-                im.save(o, 'PNG')
+                im.save(o, 'PNG', compress_level=1)
                 self._tex[path] = o.getvalue()
         return self._tex[path]

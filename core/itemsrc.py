@@ -85,10 +85,62 @@ def sources(gd):
 
 
 def story(gd, k):
-    """Hidden by Hide story items: rare goods kept out of random loot. Gear and crafted items are not story items."""
+    """Hidden by Hide story and NPC items: rare goods kept out of random loot. Gear and crafted items are not story items."""
     it = gd.items[k]
     return bool((it.get('props') or {}).get('disableLoot')) and (it.get('rarity') or 0) >= 2 \
         and 'Gear' not in gd.item_chain(k) and k not in sources(gd)['crafted']
+
+
+# Gear only npcs have (user 2026-12-26). What a defeated unit leaves (Debrief.genLoot): nothing when its class has the flag
+# NoEquipDrop (bosses, champions), else one piece without disableLoot; its weapon always when the class has
+# ForceDropWeapon, disableLoot or not (Maelstrom, Devotion).
+CAN_RECRUIT, CANT_MAKE_PRISONER, NO_EQUIP_DROP, FORCE_DROP_WEAPON = 1 << 1, 1 << 2, 1 << 4, 1 << 7   # unitClass props.flags
+SLOTS = ('weapon', 'leftHand', 'armor', 'helmet', 'item', 'accessory')
+NOT_SOURCES = {'unitClass', 'item', 'itemType', 'skill', 'craft'}   # sheets that name an item without giving it
+
+
+def _npc_only(gd):
+    """Gear the player cannot get: no recipe, chest, shop, reward or start gives it, and no enemy leaves it."""
+    named = set(mapitems.GIVES)
+    for name, sheet in gd.sheets.items():
+        if name not in NOT_SOURCES:
+            for l in sheet.get('lines', []):
+                _ids(l, ('item', 'kind', 'reward', 'weapon', 'armor'), named)
+    for it in gd.items.values():            # what a fragment of a ruin, a manual... turns into
+        _ids(it.get('props'), ('refItem',), named)
+    worn, forced = {}, set()
+    for c in gd.classes.values():
+        f = (c.get('props') or {}).get('flags') or 0
+        for e in c.get('equipment') or []:
+            for slot in SLOTS:
+                if isinstance(e.get(slot), str):
+                    worn.setdefault(e[slot], []).append(f)
+                    if slot == 'weapon' and f & FORCE_DROP_WEAPON:
+                        forced.add(e[slot])
+    out = set()
+    for k, it in gd.items.items():
+        chain = gd.item_chain(k)
+        if not {'Weapon', 'Shield', 'Armor', 'Helmet', 'HorseArmor', 'WarHorseArmor'} & set(chain) or k in named or k in forced \
+                or k in sources(gd)['crafted'] or k in gd.modded('item') or k.endswith('Start'):
+            continue
+        no_loot, flags = bool((it.get('props') or {}).get('disableLoot')), worn.get(k, [])
+        if any(f & CAN_RECRUIT for f in flags):     # a companion of this class comes dressed in it (Angler's Rags)
+            continue
+        boss = bool(flags) and all(f & NO_EQUIP_DROP for f in flags)
+        if not no_loot and not (boss and (it.get('rarity') or 0) >= 3):
+            continue
+        # a prisoner keeps its armour: war gear of somebody who can be captured stays in the list (not checked in the game)
+        war = chain[0] not in ('Armor', 'Helmet') and not re.search('Pit|Arena', k)
+        if war and ('Fugitive' in k or flags and not all(f & (NO_EQUIP_DROP | CANT_MAKE_PRISONER) for f in flags)):
+            continue
+        out.add(k)
+    return out
+
+
+def npc_only(gd, k):
+    if getattr(gd, '_npc_only', None) is None:
+        gd._npc_only = _npc_only(gd)
+    return k in gd._npc_only
 
 
 # The game names the faction (props.faction) on armours and helmets only; weapons and shields of the same sets carry

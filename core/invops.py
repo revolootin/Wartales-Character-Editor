@@ -5,6 +5,7 @@ exception); some entries hold 0. Any count this editor writes gets a valid chk.
 Item class from the cdb type, as the game creates them (checked on the user's saves).
 """
 from i18n import N, tr
+import math
 import re
 import gamedata
 import hxs
@@ -53,7 +54,7 @@ def stackable(cls):
 
 
 def inventory(ss):
-    pl = ss.obj(ss.g.root['player'])
+    pl = ss.player()
     inv = ss.obj(pl['inventory']) if pl else None
     if inv is None:
         raise Refuse(tr('this save has no party inventory (saved during a battle?)'))
@@ -171,6 +172,94 @@ def set_money(ss, gd, kind, n):
         raise Refuse(tr('only Krowns or Influence'))
     if not 0 <= n <= MAX_MONEY:
         raise Refuse(tr('%s must be 0-%d', kind, MAX_MONEY))
+    _set_global(ss, gd, kind, n)
+    ss.note('%s %d' % (kind, n))
+
+
+# Happiness and Valour are stacks of the global inventory too (hidden items Happiness and ActionPoint).
+# - Happiness: the number the game shows = the stack + HappyMin of the campfire's tier (-5, -7, -10), up to HappyMax
+#   (st.player.Simulation.getHappiness / addHappy). Simulation.happyLevel (saved) = 0, 1 from HappyBonus, 2 at HappyMax
+#   (syncHappyLevel); the game works it out again only when Happiness changes, so it is set here too.
+# - Valour: the stack itself. The game cuts what is above its maximum at the next Rest (checkActionPoints), so the
+#   editor stops there too (max_valour).
+
+
+def _constant(gd, cid):
+    r = next((r for r in gd.lines('constant') if r['id'] == cid), {})
+    return [v['value'] for v in r['values']] if 'values' in r else r.get('value')
+
+
+def _global_count(ss, kind):
+    return sum(e['count'] for e in global_inventory(ss)['content'] or [] if e is not None and ss.obj(e['k'])['kind'] == kind)
+
+
+def happy_limits(ss, gd):
+    """(lowest, highest) Happiness the game can show with this camp."""
+    lows = _constant(gd, 'HappyMin')
+    tier = _camp_tier(ss, gd)
+    return int(lows[min(tier, len(lows)) - 1]), int(_constant(gd, 'HappyMax'))
+
+
+def max_valour(ss, gd):
+    """The highest Valour of this troop now (st.player.GlobalInventory.getMaxActionPoints): ActionPointBaseMax, the bonuses
+    ActionPoint of st.player.Progress.iterGlobalBonus that the game data has (Happiness level, food and other bonuses
+    of the last Rest, Tent of the camp, entries learnt in the Compendium: Progress.learntMeta) and the trait LeaderSoul of each companion.
+    Not counted: the war effort of the Military Academy (-1)."""
+    bonuses, items = {b['id']: b for b in gd.lines('bonus')}, []
+
+    def of(props):
+        return [b for b in (props or {}).get('bonuses') or [] if isinstance(b, dict) and not b.get('quality')]
+
+    def item(o):
+        items.extend(of((gd.items.get(o['kind']) or {}).get('props')) if o is not None else ())
+    systems = {o.cls: o for o in map(ss.obj, ss.g.root['systems'] or []) if o is not None}
+    simu, camp = systems.get('st.player.Simulation'), systems.get('st.player.Camp')
+    if simu is not None:
+        tier = _camp_tier(ss, gd)
+        items += of((bonuses.get('HappyBonusesT%d' % tier) or {}).get('props'))[:simu.get('happyLevel') or 0]
+        for b in (simu.get('foodBonuses') or []) + (simu.get('dailyBonuses') or []):
+            items += [{'bonus': b['kind'], 'value': b['value']}] + of((bonuses.get(b['kind']) or {}).get('props'))
+    prog = systems.get('st.player.Progress')
+    for k in (prog.get('learntMeta') or []) if prog is not None else ():
+        items += of((gd.items.get(k) or {}).get('props'))
+    for e in (camp.get('entries') or []) if camp is not None else ():
+        if e['content'] and e['content'][0] == 'Tool':
+            item(ss.obj(e['content'][1][0]))
+    leader = ((gd.traits.get('LeaderSoul') or {}).get('props') or {}).get('value') or 0
+    leaders = sum(any(t['kind'] == 'LeaderSoul' for t in map(ss.obj, u.get('traits') or []) if t is not None)
+                  for p in ss.players() for u in map(ss.obj, p.get('allUnits') or []) if u is not None)
+    return max(0, int(_constant(gd, 'ActionPointBaseMax') + leader * leaders
+                      + sum(b.get('value') or 0 for b in items if b.get('bonus') == 'ActionPoint')))
+
+
+def _camp_tier(ss, gd):
+    return max([((gd.items.get(o['kind']) or {}).get('tool') or {}).get('tier') or 1 for o in ss.objs.values()
+                if o.cls == 'st.item.Tool' and str(o['kind']).startswith('Firecamp')] or [1])
+
+
+def morale(ss, gd):
+    lo, hi = happy_limits(ss, gd)
+    return {'Happiness': {'value': _global_count(ss, 'Happiness') + lo, 'min': lo, 'max': hi},
+            'ActionPoint': {'value': _global_count(ss, 'ActionPoint'), 'min': 0, 'max': max_valour(ss, gd)}}
+
+
+def set_morale(ss, gd, kind, n):
+    if kind not in ('Happiness', 'ActionPoint'):
+        raise Refuse(tr('only Happiness or Valour'))
+    m = morale(ss, gd)[kind]
+    if not m['min'] <= n <= m['max']:
+        raise Refuse(tr('%s must be from %d to %d', gd.name('item', kind), m['min'], m['max']))
+    _set_global(ss, gd, kind, n - m['min'])
+    if kind == 'Happiness':
+        level = (n >= _constant(gd, 'HappyBonus')) + (n >= m['max'])
+        for s in ss.g.root['systems'] or []:
+            s = ss.obj(s)
+            if s is not None and s.cls == 'st.player.Simulation' and s.get('happyLevel') not in (None, level):
+                ss.set(s, 'happyLevel', level)
+    ss.note('%s %d' % (kind, n))
+
+
+def _set_global(ss, gd, kind, n):
     inv = global_inventory(ss)
     lst = inv['content']
     if lst is None:
@@ -197,7 +286,6 @@ def set_money(ss, gd, kind, n):
             lst.append(e)
         else:
             lst[free] = e
-    ss.note('%s %d' % (kind, n))
 
 
 def set_quality(ss, index, q):
@@ -273,7 +361,8 @@ def remove(ss, index):
 def _clone(ss, o, top):
     """Copy of an item with new uids; objects whose body is inside the item (layers, pattern) are copied too."""
     def val(v):
-        if isinstance(v, hxs.Obj) and v.b is not None and top.b <= v.b and v.e <= top.e:
+        # (b None: a layer put on by this editor, not in the file yet)
+        if isinstance(v, hxs.Obj) and (v.b is None or top.b <= v.b and v.e <= top.e):
             return _clone(ss, v, top)
         if isinstance(v, list):
             return [val(x) for x in v]
@@ -373,6 +462,155 @@ def replace_kind(ss, gd, index, kind):
     ss.note(tr('%s replaced by %s', old, kind))
 
 
+# ---------- Oils and armour layers
+# Layers: st.item.Armor.slots, a list of ArmorLayer items (st.Item). The game's own limits (Armor.hx 91-117): shields take
+# none; one place per star, plus one with the flag ArmorBonusSlot (Champion Craftsmen), 3 at most; an armour carrying a
+# pattern counts the pattern's stars, level and flags; the armour needs level 3 / 6 / 9 for a common / unusual / rare layer.
+# The game puts layers only on the body armour, not on helmets.
+# Oils: st.item.Weapon.oils, a list of {id: oil item, duration}. One oil, two with the SecondaryOil bonus (path Mysteries
+# and Wisdom); never the same twice. Duration Battle = put on by a skill for one battle: not touched here.
+ARMOR_BONUS_SLOT = 2    # st.ItemFlag: Stolen, ArmorBonusSlot, WeaponBonusStat, ArmorBonusStat, Locked
+MAX_LAYERS = 3
+MAX_OILS = 2
+
+
+def layer_places(ss, gd, it):
+    """How many layers this item can carry, or None when it is not an armour."""
+    if it.cls != 'st.item.Armor' or 'slots' not in it.f or 'Shield' in gd.item_chain(it['kind']):
+        return None
+    q = ss.obj(it.get('pattern')) or it
+    return min(MAX_LAYERS, (q['quality'] or 0) + (1 if (q['flags'] or 0) & ARMOR_BONUS_SLOT else 0))
+
+
+def layer_level(gd, kind):
+    """Armour level a layer needs."""
+    r, need = gd.items[kind].get('rarity'), _constant(gd, 'ArmorLayerRequireLevel')
+    return int(need[r]) if r is not None and r < len(need) else 0
+
+
+def layers(gd):
+    return [k for k in gd.items if gd.item_chain(k)[:1] == ['ArmorLayer'] and not not_for_chest(gd, k)]
+
+
+def oils(gd):
+    """The oils that do something on a weapon (Rat Bait has the type Oil but no effect there)."""
+    return [k for k in gd.items if gd.item_chain(k)[:1] == ['Oil'] and not not_for_chest(gd, k)
+            and ((gd.items[k].get('props') or {}).get('passiveSkill') or gd.items[k].get('baseBonus'))]
+
+
+def _oils_of(it):
+    return [o for o in (it['oils'] or []) if o['duration'] != 'Battle'] if 'oils' in it.f else []
+
+
+def to_chest(ss, gd, it, count=1):
+    """An item taken off another goes to the chest: `it` itself joins a stack of its kind or gets a cell of its own."""
+    lst = _content(ss)
+    for i, e in enumerate(lst):
+        o = ss.obj(e['k']) if e is not None else None
+        if o is not None and o.cls == it.cls == 'st.Item' and o['kind'] == it['kind'] and o['flags'] == it['flags'] \
+                and e['count'] + count <= MAX_COUNT:
+            n = e['count'] + count
+            lst[i] = dict(e, count=n, chk=chk(n))
+            ss.drop(it.uid)
+            return
+    _put(ss, gd, lst, {'chk': chk(count), 'count': count, 'k': it})
+
+
+def add_layer(ss, gd, index, kind):
+    lst, e, it = _entry(ss, index)
+    top = layer_places(ss, gd, it)
+    if top is None:
+        raise Refuse(tr('only armours take layers'))
+    if kind not in layers(gd):
+        raise Refuse(tr('%s is not an armour layer', gd.name('item', kind)))
+    if len(it['slots'] or []) >= top:
+        raise Refuse(tr('no free place for a layer: this armour has %d (one for each star, 3 at most)', top))
+    need = layer_level(gd, kind)
+    if (ss.obj(it.get('pattern')) or it)['level'] < need:
+        raise Refuse(tr('%s needs an armour of level %d', gd.name('item', kind), need))
+    ss.set(it, 'slots', list(it['slots'] or []) + [new_item(ss, gd, kind)])
+    ss.note(tr('%s: layer +%s', it['kind'], kind))
+
+
+def remove_layer(ss, gd, index, n, keep):
+    """The n-th layer comes off: to the party chest (one for each armour of the stack), or destroyed."""
+    lst, e, it = _entry(ss, index)
+    have = list(it['slots'] or []) if 'slots' in it.f else []
+    if not 0 <= n < len(have):
+        raise Refuse(tr('item not found'))
+    layer = ss.obj(have.pop(n))
+    ss.set(it, 'slots', have)
+    if keep:
+        to_chest(ss, gd, layer, e['count'])
+    else:
+        ss.drop(layer.uid)
+    ss.note(tr('%s: layer -%s', it['kind'], layer['kind']))
+
+
+def add_oil(ss, gd, index, kind):
+    lst, e, it = _entry(ss, index)
+    if it.cls != 'st.item.Weapon' or 'oils' not in it.f:
+        raise Refuse(tr('only weapons take oils'))
+    if kind not in oils(gd):
+        raise Refuse(tr('%s is not a weapon oil', gd.name('item', kind)))
+    have = _oils_of(it)
+    if any(o['id'] == kind for o in have):
+        raise Refuse(tr('this weapon already has %s', gd.name('item', kind)))
+    if len(have) >= MAX_OILS:
+        raise Refuse(tr('a weapon takes two oils at most'))
+    ss.g.h.add_enum('st.item.OilDuration', ['Persistent', 'Battle'])   # a save that never had an oil has no such list
+    ss.set(it, 'oils', list(it['oils'] or []) + [{'duration': 'Persistent', 'id': kind}])
+    ss.note(tr('%s: oil +%s', it['kind'], kind))
+
+
+def remove_oil(ss, gd, index, kind, keep):
+    lst, e, it = _entry(ss, index)
+    if not any(o['id'] == kind for o in _oils_of(it)):
+        raise Refuse(tr('item not found'))
+    ss.set(it, 'oils', [o for o in it['oils'] if o['id'] != kind or o['duration'] == 'Battle'])
+    if keep:
+        if kind not in gd.items:
+            raise Refuse(tr('%s is not a weapon oil', gd.name('item', kind)))
+        to_chest(ss, gd, new_item(ss, gd, kind), e['count'])
+    ss.note(tr('%s: oil -%s', it['kind'], kind))
+
+
+# Seal of a helmet: st.item.Helmet.sealSrc = the id of the helmet the seal came from. One at most; its skill or passive
+# takes the place of the helmet's own (Helmet.getSkill), so the game refuses a seal that gives what the helmet already
+# has (canAddSeal). A helmet carrying a pattern takes one like any other. Taken off, it is a Seal item again.
+def seal_skill(gd, src):
+    p = (gd.items.get(src) or {}).get('props') or {}
+    return p.get('skill') or p.get('passiveSkill')
+
+
+def add_seal(ss, gd, index, src):
+    lst, e, it = _entry(ss, index)
+    if it.cls != 'st.item.Helmet' or 'sealSrc' not in it.f:
+        raise Refuse(tr('only helmets take a seal'))
+    if src not in seal_sources(gd):
+        raise Refuse(tr('%s has no skill or passive for a seal', gd.name('item', src)))
+    if it['sealSrc']:
+        raise Refuse(tr('this helmet already has a seal: remove it first'))
+    if seal_skill(gd, src) == seal_skill(gd, it['kind']):
+        raise Refuse(tr('this helmet already gives %s', gd.name('skill', seal_skill(gd, src))))
+    ss.set(it, 'sealSrc', src)
+    ss.note(tr('%s: seal +%s', it['kind'], src))
+
+
+def remove_seal(ss, gd, index, keep):
+    lst, e, it = _entry(ss, index)
+    src = it.get('sealSrc')
+    if not src:
+        raise Refuse(tr('item not found'))
+    ss.set(it, 'sealSrc', None)
+    if keep:
+        _ensure_class(ss, 'st.item.Seal')
+        seal = new_item(ss, gd, 'Seal')
+        seal.f['helmetSrc'] = hxs.Value(src, None, None)
+        to_chest(ss, gd, seal, e['count'])
+    ss.note(tr('%s: seal -%s', it['kind'], src))
+
+
 def describe(ss, gd, e):
     """Plain data of one entry for the interface."""
     it = ss.obj(e['k'])
@@ -382,6 +620,7 @@ def describe(ss, gd, e):
     out = {'uid': it.uid, 'cls': it.cls, 'kind': kind, 'name': gd.name('item', kind) if d else kind,
            'count': e['count'], 'stack': stackable(it.cls), 'w': w, 'h': h, 'rarity': d.get('rarity', 0),
            'category': gamedata.item_category(gd.item_chain(kind)) if d else 'Misc', 'known': bool(d),
+           'group': gamedata.item_group(gd.item_chain(kind)) if d else 'Misc',
            'icon': (d.get('icon') or {}).get('file') and kind}
     out['stolen'] = is_stolen(it)
     out['damage'] = damage(it)
@@ -402,6 +641,17 @@ def describe(ss, gd, e):
         out['pattern'] = {k: v.v for k, v in pat.f.items() if isinstance(v.v, (str, int, float))}
     if 'slots' in it.f and it.f['slots'].v:
         out['layers'] = [ss.obj(s)['kind'] for s in it.f['slots'].v]
+    thing = lambda k: {'kind': k, 'name': gd.name('item', k) if k in gd.items else k}
+    if d and layer_places(ss, gd, it) is not None:
+        out['layer_list'] = [thing(k) for k in out.get('layers') or ()]
+        out['layer_places'] = layer_places(ss, gd, it)
+        out['layer_level'] = (ss.obj(it.get('pattern')) or it)['level']
+    if it.cls == 'st.item.Helmet' and 'sealSrc' in it.f:
+        out['seal_list'] = [thing(it['sealSrc'])] if it['sealSrc'] else []
+        out['seal_places'] = 1
+    if 'oils' in it.f:
+        out['oil_list'] = [thing(o['id']) for o in _oils_of(it)]
+        out['oil_places'] = MAX_OILS
     # made by a mod, itself or what it carries (source of a Pattern / Seal, its seal, pattern or layers)
     out['modded'] = bool({kind, src, it.get('sealSrc'), (out.get('pattern') or {}).get('itemSrc')} & gd.modded('item')
                          or set(out.get('layers') or ()) & gd.modded('item'))
@@ -469,9 +719,12 @@ def colours(ss, gd, index):
         cb = it.get('colorBottom')
         tint = {'color': (it.get('color') or 0) & 0xFFFFFF, 'bottom': cb & 0xFFFFFF if cb is not None and cb >= 0 else None,
                 'palette': cloth_colors(gd)}
-    if 'colorIndex' in it.f and p.get('colorSwap'):
+    # variants that all look like the item itself are no dyes: the mod's gen_bugfixes gives them to the sources of Patterns
+    if 'colorIndex' in it.f and any(c.get('icon') != d.get('icon') for c in p.get('colorSwap') or []):
         opts = []
         for n, c in enumerate(p['colorSwap']):
+            if c.get('icon') == d.get('icon') and not c.get('craft'):
+                continue
             cid = c.get('color')
             const = next((r for r in gd.lines('constant') if r['id'] == cid), {}) if cid else {}
             opts.append({'n': n, 'name': dye_name(gd, cid, n), 'craft': bool(c.get('craft')),
@@ -577,3 +830,111 @@ def create_seal(ss, gd, src):
     it.f['helmetSrc'] = hxs.Value(src, None, None)
     _put(ss, gd, _content(ss), {'chk': chk(1), 'count': 1, 'k': it})
     ss.note(tr('Seal of %s added', src))
+
+
+# ---------- order of the chest
+SORTS = ('type', 'prix', 'poids', 'raret')   # the game's four, by the ids of their texts (tips/inventory_sort)
+
+
+def _width(ss):
+    return inventory(ss).get('width') or 6
+
+
+def _place(lst, p, entry):
+    while len(lst) <= p:
+        lst.append(None)
+    lst[p] = entry
+
+
+def _trim(lst):
+    while lst and lst[-1] is None:
+        lst.pop()
+
+
+def move(ss, gd, index, to):
+    """Put an item at another cell (its top left corner). What it lands on takes the place it left when that is one
+    item and it fits there; else it goes to the first free place."""
+    lst, e, it = _entry(ss, index)
+    width, (w, h) = _width(ss), gd.item_size(it['kind'])
+    if to < 0:
+        raise Refuse(tr('item not found'))
+    to -= max(0, to % width + w - width)    # not past the right edge
+    if to == index:
+        return
+    cells = lambda p, size: {p + y * width + x for y in range(size[1]) for x in range(size[0])}
+    size = lambda x: gd.item_size(ss.obj(x['k'])['kind'])
+    goal = cells(to, (w, h))
+    lst[index] = None
+    hit = [i for i, x in enumerate(lst) if x is not None and cells(i, size(x)) & goal]
+    out = [lst[i] for i in hit]
+    for i in hit:
+        lst[i] = None
+    _place(lst, to, e)
+    if len(out) == 1:
+        back, s = cells(index, size(out[0])), size(out[0])
+        if index % width + s[0] <= width and not back & _covered(ss, gd, lst, width):
+            _place(lst, index, out.pop())
+    for x in out:
+        _put(ss, gd, lst, x)
+    _trim(lst)
+    ss.note(tr('Items put in a new order'))
+
+
+def sell_price(ss, gd, it):
+    """What a merchant pays, without what changes with the place and the troop (local market, camp and knowledge
+    bonuses): st.Item.getSellPrice, st.item.Quality.getBasePrice. None = cannot be sold."""
+    row, chain = gd.items.get(it['kind']) or {}, gd.item_chain(it['kind'])
+    base = row.get('price')
+    if base is None:
+        return None
+    c = {x['id']: x.get('value') for x in gd.lines('constant') if x['id'].startswith('Item')}
+
+    def quality(o, price):
+        price *= (1, c['ItemQualityPrice1'], c['ItemQualityPrice2'], c['ItemQualityPrice3'])[o.get('quality') or 0]
+        if 'Food' in gd.item_chain(o['kind']):
+            return math.floor(price + .5)
+        lv, mid = o.get('level') or 1, c['ItemLevelPriceBaseLevel']
+        f = 1 - (mid - lv) * c['ItemLevelPriceLowCoef'] if lv < mid else \
+            1 + ((lv - mid) / 10) ** c['ItemLevelPriceHighCoef'] * c['ItemLevelPriceHighMul']
+        n = math.floor(price * f / 10 + .5) * 10
+        pat = ss.obj(o.get('pattern'))
+        src = (gd.items.get(pat['itemSrc'] if 'itemSrc' in pat.f else pat['kind']) or {}).get('price') if pat is not None else None
+        return n + (quality(pat, src) if src else 0)
+    if 'quality' in it.f:
+        base = quality(it, base)
+    f = c['ItemPriceDefaultSellFactor']
+    for t in reversed(chain):    # the nearest type that has a factor wins
+        f = ((gd.item_types.get(t) or {}).get('props') or {}).get('sellPriceFactor', f)
+    return min(math.floor(base * f + .5), max(1, int(base * c['ItemPriceMaximumSellFactor'])))
+
+
+def sort(ss, gd, mode):
+    """The game's sort (st.Inventory.sortBy): by id, then by the mode; the items are laid out again row by row, each
+    one after the last (findPosInList), so a hole left by a big item is not filled."""
+    if mode not in SORTS:
+        raise Refuse(tr('unknown order: %s', mode))
+    lst, width = _content(ss), _width(ss)
+    kind = lambda e: ss.obj(e['k'])['kind']
+    row = lambda e: gd.items.get(kind(e)) or {}
+    items = sorted((e for e in lst if e is not None), key=kind)
+    if mode == 'type':
+        groups, rest = {}, []
+        for e in items:
+            chain = gd.item_chain(kind(e))
+            groups.setdefault(chain[1] if len(chain) > 1 else chain[0], []).append(e) if chain else rest.append(e)
+        items = [e for g in groups.values() for e in sorted(g, key=lambda e: row(e)['type'])] + rest
+    else:
+        value = {'prix': lambda e: -1 if (p := sell_price(ss, gd, ss.obj(e['k']))) is None else p,
+                 'poids': lambda e: (row(e).get('weight') or 0) * e['count'],
+                 'raret': lambda e: row(e).get('rarity') or 0}[mode]
+        items.sort(key=lambda e: -value(e))
+    new, used, p = [], set(), 0
+    for e in items:
+        w, h = gd.item_size(kind(e))
+        while p % width + w > width or any(p + y * width + x in used for y in range(h) for x in range(w)):
+            p += 1
+        used |= {p + y * width + x for y in range(h) for x in range(w)}
+        _place(new, p, e)
+    if new != list(lst):
+        lst[:] = new
+    ss.note(tr('Items sorted by %s', gd.ui('tips/inventory_sort', mode, mode)))
